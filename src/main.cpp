@@ -2012,6 +2012,22 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             cursorPt, fg, configuredKey.empty() ? "Alt+X" : configuredKey);
     });
 
+    // 计算稿纸全局热键：呼出设置中心并直达「计算稿纸」页面。
+    // 与热键总览单一事实源同步，用户可在设置中自由改键或清空（清空即彻底不注册）。
+    {
+        const tools3000::core::HotkeyDef scratchpadFallback{tools3000::core::ModKey::Alt, 'C'};
+        const auto scratchpadText = tools3000::core::ConfigManager::instance().get<std::string>(
+            "/hotkeys/Open Scratchpad", scratchpadFallback.toString());
+        const auto scratchpadHotkey = scratchpadText.empty() ? tools3000::core::HotkeyDef{}
+            : tools3000::core::HotkeyDef::fromString(scratchpadText).value_or(scratchpadFallback);
+        tools3000::core::HotkeyManager::instance().registerHotkey("Open Scratchpad", scratchpadHotkey, []() {
+            tools3000::core::MainThreadDispatcher::instance().post([]() {
+                showSettingsWindow();
+                tools3000::ui::SettingsWindow::instance().navigateTo("/calculator");
+            });
+        });
+    }
+
     // 注册核心基础 IPC 处理器
     tools3000::core::MessageBridge::instance().registerBuiltinHandlers();
 

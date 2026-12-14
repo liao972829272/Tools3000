@@ -34,6 +34,12 @@ export interface CalculatorResult {
 export interface EvaluateCalculatorOptions {
   /** 在纯内容搜索模式下，仅允许显式 "=" 前缀触发，彻底不干扰代码/文档全文检索 */
   requireExplicitEquals?: boolean;
+  /**
+   * 稿纸模式（计算稿纸页面专用）：
+   * 跳过面向文件搜索的日期 / 时间 / IP / 版本号避让，使 "2026-12-03" 这类输入
+   * 在稿纸中作为普通算式求值，同时保留通配符、搜索算子与反斜杠路径的拒绝规则。
+   */
+  scratchpadMode?: boolean;
 }
 
 const SEARCH_SCOPE_PREFIX_RE = /^(?:ext|extension|path|parent|p|in|folder|dir|file|size|dm|dc|content|b|bm|app|cmd|len|width|height|author|artist|album|title):/i;
@@ -710,6 +716,7 @@ export function evaluateSearchCalculator(
   if (!normalized || normalized.length > 160) return null;
 
   const explicitEquals = normalized.startsWith('=');
+  const scratchpadMode = options.scratchpadMode === true;
   if (options.requireExplicitEquals && !explicitEquals) {
     return null;
   }
@@ -723,7 +730,7 @@ export function evaluateSearchCalculator(
   }
 
   // 非显式 "=" 开头时：严格屏蔽日期、时间、IP、版本号与孤立纯数字，绝不误伤文件搜索
-  if (!explicitEquals) {
+  if (!explicitEquals && !scratchpadMode) {
     if (
       DATE_LITERAL_RE.test(expr) ||
       TIME_LITERAL_RE.test(expr) ||
@@ -749,7 +756,9 @@ export function evaluateSearchCalculator(
   // 4. 严格递归下降纯算术 / 科学函数 / 进制字面量求值
   const arith = evaluatePureArithmetic(expr);
   if (!arith) return null;
-  if (!explicitEquals && !arith.hasOperatorOrFunc && !arith.hasRadixLiteral) {
+  // 文件搜索场景必须存在运算符/函数/进制字面量，避免纯数字误判为算式；
+  // 稿纸场景允许单独一个数字直接回显（与手写稿纸习惯一致）。
+  if (!explicitEquals && !scratchpadMode && !arith.hasOperatorOrFunc && !arith.hasRadixLiteral) {
     return null;
   }
 

@@ -29,6 +29,7 @@ import {
   LayoutGrid,
   Command,
   Puzzle,
+  Calculator,
   type LucideIcon,
 } from 'lucide-react';
 import { KeyboardRemapIcon } from '../components/icons/KeyboardRemapIcon';
@@ -53,6 +54,7 @@ export type BuiltinNavId =
   | 'file_locksmith'
   | 'remote_boost'
   | 'picasa_viewer'
+  | 'calculator'
   | 'stats'
   | 'performance'
   | 'about';
@@ -103,6 +105,8 @@ export const APP_ROUTES: readonly RouteItemConfig[] = [
   { id: 'keycast', labelKey: 'nav.keycast', subtitleKey: 'navSubtitle.keycast', category: 'core_tools', icon: Keyboard, toneStart: '#eab308', toneEnd: '#ca8a04', canvasWidth: 'reading', requiresPlugin: 'keycast' },
   { id: 'spotlight', labelKey: 'nav.spotlight', subtitleKey: 'navSubtitle.spotlight', category: 'core_tools', icon: Sparkles, toneStart: '#ec4899', toneEnd: '#db2777', canvasWidth: 'reading', requiresPlugin: 'spotlight' },
   { id: 'remote_boost', labelKey: 'nav.remote_boost', subtitleKey: 'navSubtitle.remote_boost', category: 'core_tools', icon: Cast, toneStart: '#14b8a6', toneEnd: '#0d9488', canvasWidth: 'reading', requiresPlugin: 'remote_boost' },
+  // 5. 通用计算与速记（纯前端本地功能，无原生插件依赖，始终可用）
+  { id: 'calculator', labelKey: 'nav.calculator', subtitleKey: 'navSubtitle.calculator', category: 'core_tools', icon: Calculator, toneStart: '#14b8a6', toneEnd: '#0f766e', canvasWidth: 'workspace' },
 
   // ── 洞察与关于 ────────────────────────────────────────────────────────────
   { id: 'stats', labelKey: 'nav.stats', subtitleKey: 'navSubtitle.stats', category: 'insights', icon: BarChart3, toneStart: '#22c55e', toneEnd: '#16a34a', canvasWidth: 'workspace' },

@@ -70,6 +70,7 @@ const PicasaViewerPage = lazy(() => import('./pages/PicasaViewerPage').then((mod
 const FileLocksmithPage = lazy(() => import('./pages/FileLocksmithPage').then((module) => ({ default: module.FileLocksmithPage })));
 const WindowManagerPage = lazy(() => import('./pages/WindowManagerPage').then((module) => ({ default: module.WindowManagerPage })));
 const KeyboardRemapperPage = lazy(() => import('./pages/KeyboardRemapperPage').then((module) => ({ default: module.KeyboardRemapperPage })));
+const ScratchpadPage = lazy(() => import('./pages/ScratchpadPage').then((module) => ({ default: module.ScratchpadPage })));
 const FeedbackModal = lazy(() => import('./components/FeedbackModal').then((module) => ({ default: module.FeedbackModal })));
 const WhatsNewModal = lazy(() => import('./components/WhatsNewModal').then((module) => ({ default: module.WhatsNewModal })));
 
@@ -729,6 +730,7 @@ function App() {
       case 'dialog_enhancer': return <DialogEnhancerPage />;
       case 'file_locksmith':  return <FileLocksmithPage />;
       case 'remote_boost':    return <RemoteBoostPage />;
+      case 'calculator':      return <ScratchpadPage />;
       case 'picasa_viewer':   return <PicasaViewerPage />;
       case 'plugins':         return <PluginsPage initialPlugins={plugins} onNavigate={handleNavSelect} />;
       case 'hotkeys':         return <HotkeysPage />;
