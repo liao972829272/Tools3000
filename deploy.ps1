@@ -1331,7 +1331,7 @@ try {
                 Remove-Item -Force -LiteralPath $TargetSetupFile -ErrorAction SilentlyContinue
             }
             $InnoArgs = @(
-                "/O$OutputDir",
+                "/O$OutputInstallerDir",
                 "/DTools3000Version=$ProjectVersion",
                 "/DTools3000Architecture=$Arch",
                 "/DTools3000SetupBaseFilename=$SetupBaseName",
