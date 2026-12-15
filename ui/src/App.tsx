@@ -17,6 +17,7 @@ import { Download, RotateCw, CheckCircle2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar, type NavId } from './components/Sidebar';
+import { loadSettingsModules } from './config/settingsModules';
 import type { PluginStatus } from './pages/PluginsPage';
 import { OnboardingModal } from './components/OnboardingModal';
 import { SavedToast } from './components/SavedToast';
@@ -70,7 +71,7 @@ const PicasaViewerPage = lazy(() => import('./pages/PicasaViewerPage').then((mod
 const FileLocksmithPage = lazy(() => import('./pages/FileLocksmithPage').then((module) => ({ default: module.FileLocksmithPage })));
 const WindowManagerPage = lazy(() => import('./pages/WindowManagerPage').then((module) => ({ default: module.WindowManagerPage })));
 const KeyboardRemapperPage = lazy(() => import('./pages/KeyboardRemapperPage').then((module) => ({ default: module.KeyboardRemapperPage })));
-const ScratchpadPage = lazy(() => import('./pages/ScratchpadPage').then((module) => ({ default: module.ScratchpadPage })));
+const ToolSettingsPage = lazy(() => import('./pages/ToolSettingsPage'));
 const FeedbackModal = lazy(() => import('./components/FeedbackModal').then((module) => ({ default: module.FeedbackModal })));
 const WhatsNewModal = lazy(() => import('./components/WhatsNewModal').then((module) => ({ default: module.WhatsNewModal })));
 
@@ -164,9 +165,7 @@ function App() {
   const [activeNav, setActiveNav] = useState<NavId>(() => {
     try {
       const fromHash = resolveNavFromHash(window.location.hash);
-      if (fromHash) {
-        return fromHash;
-      }
+      if (fromHash) return fromHash;
       const saved = localStorage.getItem('tools3000:last-nav');
       if (saved) {
         const cached = getInitialActivePluginIds();
@@ -382,14 +381,14 @@ function App() {
   }, []);
 
   useEffect(() => {
-    void bridgeRequest<PluginStatus[]>('plugins.getAll').then(applyPluginsSnapshot).catch(console.error);
+    void loadSettingsModules().then(applyPluginsSnapshot).catch(console.error);
     const handleChange = (event: Event) => applyPluginsSnapshot((event as CustomEvent<PluginStatus[]>).detail);
     window.addEventListener('tools3000:plugins-changed', handleChange);
     return () => window.removeEventListener('tools3000:plugins-changed', handleChange);
   }, [applyPluginsSnapshot]);
 
   useBridgeEvent('plugins:changed', () => {
-    void bridgeRequest<PluginStatus[]>('plugins.getAll').then(applyPluginsSnapshot).catch(console.error);
+    void loadSettingsModules().then(applyPluginsSnapshot).catch(console.error);
   });
 
   useBridgeEvent('hotkey:spotlightDoubleCtrlYielded', () => {
@@ -730,7 +729,8 @@ function App() {
       case 'dialog_enhancer': return <DialogEnhancerPage />;
       case 'file_locksmith':  return <FileLocksmithPage />;
       case 'remote_boost':    return <RemoteBoostPage />;
-      case 'calculator':      return <ScratchpadPage />;
+      case 'codec':           return <ToolSettingsPage key="codec" tool="codec" />;
+      case 'calculator':      return <ToolSettingsPage key="calculator" tool="calculator" />;
       case 'picasa_viewer':   return <PicasaViewerPage />;
       case 'plugins':         return <PluginsPage initialPlugins={plugins} onNavigate={handleNavSelect} />;
       case 'hotkeys':         return <HotkeysPage />;

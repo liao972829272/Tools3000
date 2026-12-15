@@ -41,6 +41,17 @@ function makeStorage(seed: Record<string, string> = {}) {
 }
 
 describe('scratchpadModel evaluateLine', () => {
+  it.each([
+    ['55+88+7689*543', '4,175,270'],
+    ['4270-55+855+5525+88+66+4556+3.25*9825-5875/5+85+5369.55+83.45', '51,599.25'],
+    ['2^5+888+99x878.467', '87,888.233'],
+    ['10X12', '120'],
+    ['0x10+1', '17'],
+    ['(2+3) x 4', '20'],
+  ])('displays %s with correct grouping', (formula, value) => {
+    expect(evaluateLine(formula)?.displayValue).toBe(value);
+  });
+
   it('evaluates arithmetic exactly like the search calculator', () => {
     expect(evaluateLine('23*5+5')?.copyValue).toBe('120');
     expect(evaluateLine('0.1 + 0.2')?.copyValue).toBe('0.3');

@@ -366,6 +366,14 @@ let mockPlugins = [
   { id: 'search', name: 'Search', version: __TOOLS3000_VERSION__, fileName: 'Plugin_Search.dll', enabled: true, active: true, restartRequired: false, state: 'running' },
 ];
 
+const mockTools = ['codec', 'calculator'].map(id => ({
+  id, name: id, fileName: 'Tools3000.exe', version: __TOOLS3000_VERSION__,
+  active: true, enabled: true, state: 'running', restartRequired: false, isExtension: false,
+}));
+const mockToolKeys = [
+  { name: 'Open Codec', shortcut: 'Ctrl+Alt+E' }, { name: 'Open Scratchpad', shortcut: 'Alt+C' },
+];
+
 function getMockResponse(method: string, params: Record<string, unknown> = {}): unknown {
   switch (method) {
     case 'config.getAll':
@@ -377,6 +385,22 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
         ocr: { engine: 'windows', language: 'system', copyResult: true, showResultWindow: true },
       };
 
+    case 'plugins.getToolModules':
+      return mockTools.map(tool => ({ ...tool }));
+    case 'plugins.setToolEnabled': {
+      const tool = mockTools.find(item => item.id === params.id);
+      if (!tool) return { success: false };
+      tool.enabled = tool.active = Boolean(params.enabled);
+      tool.state = tool.enabled ? 'running' : 'disabled';
+      return { success: true, restartRequired: false };
+    }
+    case 'search.codecEnabled':
+      return mockTools[0].enabled;
+    case 'hotkey.rebind': {
+      const key = mockToolKeys.find(item => item.name === params.name);
+      if (key) key.shortcut = String(params.hotkey ?? '');
+      return { success: true };
+    }
     case 'plugins.getAll':
       return mockPlugins;
 
@@ -605,6 +629,7 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
 
     case 'hotkey.getAll':
       return [
+        ...mockToolKeys.filter((_, i) => mockTools[i].enabled),
         { name: 'Screenshot', shortcut: 'F1', excludedApps: [] },
         { name: 'Repeat Last Capture', shortcut: 'Shift+F1', excludedApps: [] },
         { name: 'Record', shortcut: 'Ctrl+Shift+R', excludedApps: [] },
@@ -836,7 +861,6 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
     case 'gesture.updateSettings':
     case 'hotcorner.updateSettings':
     case 'radialmenu.updateItems':
-    case 'hotkey.rebind':
     case 'config.set':
     case 'app.restart':
     case 'app.restartElevated':

@@ -13,7 +13,7 @@ import { Search, X, CornerDownRight, Power, MessageSquarePlus } from 'lucide-rea
 import { toast } from 'sonner';
 import { CodeBadge } from './UIKit';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
-import type { PluginStatus } from '../pages/PluginsPage';
+import { loadSettingsModules, setModuleEnabled } from '../config/settingsModules';
 import './Sidebar.css';
 import {
   APP_ROUTES,
@@ -66,6 +66,7 @@ const SIDEBAR_KEYWORD_KEYS: Partial<Record<NavId, string>> = {
   remote_boost: 'sidebar.kw_remote_boost',
   picasa_viewer: 'sidebar.kw_picasa_viewer',
   calculator: 'sidebar.kw_calculator',
+  codec: 'sidebar.kw_codec',
   stats: 'sidebar.kw_stats',
   performance: 'sidebar.kw_performance',
   about: 'sidebar.kw_about',
@@ -337,15 +338,11 @@ export const Sidebar: FC<SidebarProps> = ({
     if (enablingPluginId === pluginId) return;
     setEnablingPluginId(pluginId);
     try {
-      const res = await bridgeRequest<{ success?: boolean; restartRequired?: boolean; error?: string }>(
-        'plugins.setEnabled',
-        { id: pluginId, enabled: true },
-        { silent: true },
-      );
+      const res = await setModuleEnabled(pluginId, true);
       if (!res?.success) {
         throw new Error(res?.error || t('plugins.saveFailed'));
       }
-      const latestPlugins = await bridgeRequest<PluginStatus[]>('plugins.getAll', undefined, { silent: true }).catch(() => null);
+      const latestPlugins = await loadSettingsModules().catch(() => null);
       if (Array.isArray(latestPlugins)) {
         window.dispatchEvent(new CustomEvent('tools3000:plugins-changed', { detail: latestPlugins }));
       }

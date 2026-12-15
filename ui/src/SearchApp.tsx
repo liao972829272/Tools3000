@@ -43,6 +43,9 @@ import {
   upsertPinnedSearch,
 } from './search/pinnedSearchUtils';
 import { SearchEmptyState } from './search/SearchEmptyState';
+import { recognize } from './codec/detect';
+import { useCodecMenu } from './codec/menu';
+import { CodeXml as CodecIcon } from 'lucide-react';
 import { SearchCalculatorBanner } from './search/SearchCalculatorBanner';
 import { evaluateSearchCalculator } from './search/calculatorEngine';
 import { SearchFooter } from './search/SearchFooter';
@@ -143,6 +146,7 @@ import {
   safeStorageSetItem,
 } from './search/storageUtils';
 import './SearchApp.css';
+import './codec/search.css';
 
 type StoredSearchHistoryItem = SearchHistoryRecord;
 
@@ -2836,6 +2840,35 @@ export default function SearchApp() {
     return evaluateSearchCalculator(query, { requireExplicitEquals: contentOnly });
   }, [query, activeCategory, searchMode]);
 
+  const { visible: codecMenu } = useCodecMenu();
+  const [codecEnabled, setCodecEnabled] = useState(false);
+  useEffect(() => {
+    let revision = 0;
+    const refresh = () => {
+      const request = ++revision;
+      void bridgeRequest<boolean>('search.codecEnabled').then(enabled => {
+        if (request === revision) setCodecEnabled(enabled === true);
+      }).catch(() => { if (request === revision) setCodecEnabled(false); });
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'tools3000:active-plugins') refresh();
+    };
+    refresh();
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('tools3000:focusSearch', refresh);
+    return () => {
+      revision++;
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('tools3000:focusSearch', refresh);
+    };
+  }, []);
+  const codecMatch = useMemo(() => {
+    if (!codecEnabled) return null;
+    if (isEffectiveContentSearch({ query, activeCategory, searchMode })) return null;
+    const match = recognize(query);
+    return match && codecMenu.includes(match) ? match : null;
+  }, [query, activeCategory, searchMode, codecEnabled, codecMenu]);
+
   const calculatorIsPrimary = Boolean(
     calculatorResult && (calculatorResult.explicitEquals || sortedResults.length === 0),
   );
@@ -3283,6 +3316,19 @@ export default function SearchApp() {
         )}
 
         {/* ── 零冲突旁路实时计算器预览卡（纯离线求值，永不拦截文件/全文搜索） ── */}
+        {!showSyntaxHelp && codecMatch && (
+          <button type="button" className="search-codec-action" onClick={() => {
+            void bridgeRequest<{ success: boolean }>('search.openCodec', { input: query }).then((result) => {
+              if (result?.success) hide();
+              else setActionError(t('codec.invalid'));
+            }).catch(() => setActionError(t('codec.invalid')));
+          }}>
+            <CodecIcon size={17} />
+            <strong>{t('nav.codec')}</strong>
+            <span>{t(`codec.${codecMatch}`)}</span>
+            <span aria-hidden>↗</span>
+          </button>
+        )}
         {!showSyntaxHelp && calculatorResult && (
           <SearchCalculatorBanner
             result={calculatorResult}
@@ -3316,7 +3362,7 @@ export default function SearchApp() {
               inputRef.current?.focus();
             }}
             onOpenSyntaxHelp={() => setShowSyntaxHelp(true)}
-            suppressNoMatch={Boolean(calculatorResult)}
+            suppressNoMatch={Boolean(calculatorResult || codecMatch)}
             inputRef={inputRef}
           />
         )}

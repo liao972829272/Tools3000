@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FC } from 'react';
 import {
+  Calculator,
   Camera,
+  CodeXml,
   Cast,
   ChevronDown,
   ClipboardList,
@@ -35,6 +37,7 @@ import {
   normalizeBuiltinPluginId,
 } from '../config/routes';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
+import { loadSettingsModules, setModuleEnabled } from '../config/settingsModules';
 import './PluginsPage.css';
 
 export interface PluginStatus {
@@ -59,15 +62,11 @@ interface PluginsPageProps {
   onNavigate?: (nav: NavId) => void;
 }
 
-interface UpdateResult {
-  success: boolean;
-  restartRequired: boolean;
-  error?: string;
-}
-
 type PluginFilterMode = 'all' | 'active' | 'disabled';
 
 const ICONS = {
+  codec: CodeXml,
+  calculator: Calculator,
   gesture: Mouse,
   capture: Camera,
   search: FileSearch,
@@ -206,7 +205,7 @@ export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavig
 
   const refresh = useCallback(async () => {
     try {
-      const installedResult = await bridgeRequest<PluginStatus[]>('plugins.getAll');
+      const installedResult = await loadSettingsModules();
       if (Array.isArray(installedResult)) {
         setPlugins(installedResult);
         window.dispatchEvent(new CustomEvent('tools3000:plugins-changed', { detail: installedResult }));
@@ -342,7 +341,7 @@ export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavig
     setSavingId(plugin.id);
     setPlugins((items) => items.map((item) => item.id === plugin.id ? { ...item, enabled } : item));
     try {
-      const result = await bridgeRequest<UpdateResult>('plugins.setEnabled', { id: plugin.id, enabled }, { silent: true });
+      const result = await setModuleEnabled(plugin.id, enabled);
       if (!result.success) throw new Error(result.error || t('plugins.saveFailed'));
       await refresh();
       toast.success(enabled ? t('plugins.enabledSaved') : t('plugins.disabledSaved'), {

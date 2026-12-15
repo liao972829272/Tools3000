@@ -172,7 +172,9 @@ describe('PluginsPage', () => {
 
     // 刻意打乱后端返回顺序，验证排序严格遵循 APP_ROUTES 单一事实源
     const shuffledIds = [
+      'calculator',
       'picasa_viewer',
+      'codec',
       'keyboard_remapper',
       'spotlight',
       'file_locksmith',
@@ -224,7 +226,7 @@ describe('PluginsPage', () => {
     cleanup();
 
     // 2. 中途关闭任意子集模块后，剩余启用项在左右两侧均保持完全一致的相对顺序
-    const disabledSet = new Set(['clipboard', 'dialog_enhancer', 'keycast']);
+    const disabledSet = new Set(['clipboard', 'dialog_enhancer', 'keycast', 'codec']);
     const partialPlugins = shuffledIds.map((id) => makePlugin(id, !disabledSet.has(normalizeBuiltinPluginId(id))));
     const partialActiveSet = new Set(partialPlugins.filter((p) => p.enabled).map((p) => p.id));
     bridgeSpy.mockImplementation(async (method: string) => {
@@ -260,7 +262,7 @@ describe('PluginsPage', () => {
     expect(partialCardIds).toEqual([...BUILTIN_PLUGIN_ORDER]);
     expect(partialSidebarPluginOrder).toEqual(partialEnabledCards);
 
-    // 3. 强锁定 MECE 推荐四域单一事实源序：侧边栏 / 功能模块 / 托盘 100% 同序
+    // 3. 核对各分组的模块顺序：侧边栏 / 功能模块 / 托盘 100% 同序
     expect([...BUILTIN_PLUGIN_ORDER]).toEqual([
       'capture',
       'clipboard',
@@ -275,6 +277,8 @@ describe('PluginsPage', () => {
       'keycast',
       'spotlight',
       'remote_boost',
+      'codec',
+      'calculator',
     ]);
     const trayPluginOrder = [...TRAY_CONTROL_REGISTRY]
       .sort((a, b) => a.order - b.order)

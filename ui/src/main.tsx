@@ -9,11 +9,15 @@ import { i18nReady } from './i18n/config'
 // 每个 WebView 表面只解析自己的组件树。生产构建会为这些动态入口保留独立
 // chunk；同时根据当前路由在模块加载瞬间立即并行预拉目标表面 chunk 与单一语言包，
 // 将机械盘冷启时的 2 轮串行瀑布压平为 1 轮并行读盘，消除中间 Suspense 空白闪烁。
+const loadCodec = () => import('./codec/DesktopCodec.tsx')
+const loadScratchpad = () => import('./ScratchpadApp.tsx')
 const loadSettingsApp = () => import('./App.tsx')
 const loadSearchApp = () => import('./SearchApp.tsx')
 const loadTrayApp = () => import('./TrayApp.tsx')
 const loadQuickLookApp = () => import('./QuickLookApp.tsx')
 
+const Codec = lazy(loadCodec)
+const Scratchpad = lazy(loadScratchpad)
 const SettingsApp = lazy(loadSettingsApp)
 const SearchApp = lazy(loadSearchApp)
 const TrayApp = lazy(loadTrayApp)
@@ -52,6 +56,8 @@ class ErrorBoundary extends Component<{children: ReactNode}, {hasError: boolean,
   }
 }
 
+const isCodec = new URLSearchParams(window.location.search).get('codec') === '1';
+const isScratchpad = new URLSearchParams(window.location.search).get('scratchpad') === '1';
 const isSearch = window.location.pathname === '/search' || window.location.hash.includes('/search') || window.location.search.includes('search=1');
 const isTray = window.location.search.includes('tray=1');
 const isQuickLook = window.location.pathname === '/quicklook' || window.location.hash.includes('/quicklook') || window.location.search.includes('quicklook=1');
@@ -71,7 +77,11 @@ try {
   void e;
 }
 
-if (isTray) {
+if (isCodec) {
+  document.documentElement.dataset.surface = 'codec';
+} else if (isScratchpad) {
+  document.documentElement.dataset.surface = 'scratchpad';
+} else if (isTray) {
   document.documentElement.dataset.surface = 'tray';
 } else if (isSearch) {
   document.documentElement.dataset.surface = 'search';
@@ -107,6 +117,8 @@ window.onerror = function (msg, url, lineNo, columnNo, error) {
 
 // 立即与单一语言包并行预拉当前路由的目标表面 chunk，就绪后一次性直出真实 UI（0 Suspense 闪烁）
 const preloadActiveSurface = (): Promise<{ default: ComponentType } | null> => {
+  if (isCodec) return loadCodec()
+  if (isScratchpad) return loadScratchpad()
   if (isTray) return loadTrayApp()
   if (isSearch) return loadSearchApp()
   if (isQuickLook) return loadQuickLookApp()
@@ -117,7 +129,7 @@ const surfacePreloadPromise = preloadActiveSurface().catch(() => null)
 
 void Promise.all([i18nReady.catch(() => undefined), surfacePreloadPromise]).then(([, preloaded]) => {
   const ActiveSurface = preloaded?.default
-  const fallbackSurface = isTray
+  const fallbackSurface = isCodec ? <Codec /> : isScratchpad ? <Scratchpad /> : isTray
     ? <TrayApp />
     : (isSearch ? <SearchApp /> : (isQuickLook ? <QuickLookApp /> : <SettingsApp />))
 

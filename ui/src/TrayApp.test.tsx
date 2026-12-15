@@ -65,6 +65,13 @@ describe('TrayApp Bento Control Center', () => {
           };
         case 'capture.pasteAsPin':
           return { success: true };
+        case 'plugins.getToolModules':
+          return [
+            { id: 'codec', active: true, enabled: true },
+            { id: 'calculator', active: true, enabled: true },
+          ];
+        case 'plugins.setToolEnabled':
+          return { success: true, restartRequired: false };
         case 'plugins.getAll':
           return [
             { id: 'gesture', active: true, enabled: true },
@@ -110,7 +117,7 @@ describe('TrayApp Bento Control Center', () => {
     });
 
     expect(screen.getByText('Tools3000')).toBeDefined();
-    expect(screen.getByText('13/13 Active')).toBeDefined();
+    expect(screen.getByText('15/15 Active')).toBeDefined();
     expect(screen.getByRole('menuitemcheckbox', { name: /Clipboard/i })).toBeDefined();
     expect(screen.getByRole('menuitemcheckbox', { name: /Text Expander/i })).toBeDefined();
     expect(screen.getByRole('menuitemcheckbox', { name: /Window Manager/i })).toBeDefined();
@@ -126,6 +133,16 @@ describe('TrayApp Bento Control Center', () => {
     expect(screen.getByText('Alt+V')).toBeDefined();
     expect(screen.getByText('Ctrl+Alt+Bksp')).toBeDefined();
     expect(screen.getByText('Admin')).toBeDefined();
+  });
+
+  it('uses the same tool switches as the module page', async () => {
+    await act(async () => { render(<TrayApp />); });
+    for (const [label, id] of [[/Codec and encoding/i, 'codec'], [/Calculator scratchpad/i, 'calculator']] as const) {
+      const button = screen.getByRole('menuitemcheckbox', { name: label });
+      await act(async () => { fireEvent.click(button); });
+      expect(button.getAttribute('aria-checked')).toBe('false');
+      expect(bridgeSpy).toHaveBeenCalledWith('plugins.setToolEnabled', { id, enabled: false }, { silent: true });
+    }
   });
 
   it('toggles wide Remote Boost switch and dispatches tray actions cleanly', async () => {

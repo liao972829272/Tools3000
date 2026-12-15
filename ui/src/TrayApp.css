@@ -252,7 +252,7 @@ html[data-surface="tray"] #root {
  * ───────────────────────────────────────────────────────────────────────────── */
 .tray-control-center {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 4px;
   padding: 4px;
   border-radius: 10px;
@@ -261,6 +261,7 @@ html[data-surface="tray"] #root {
 }
 
 .tray-pill {
+  grid-column: span 2;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -281,6 +282,8 @@ html[data-surface="tray"] #root {
   text-align: start;
   outline: none;
 }
+
+.tray-pill--half { grid-column: span 3; }
 
 .tray-pill--wide {
   grid-column: 1 / -1;

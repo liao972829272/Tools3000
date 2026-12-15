@@ -36,6 +36,7 @@ export const HOTKEY_LABEL_KEYS: Readonly<Record<string, string>> = {
   'Dialog Quick Jump': 'dialog.quickJumpHotkeyLabel',
   'Dialog Inline Search': 'dialog.inlineSearchHotkeyLabel',
   'Toggle Spotlight': 'spotlight.triggerHotkeyLabel',
+  'Open Codec': 'codec.hotkey',
   'Open Scratchpad': 'calculator.hotkeyOpenScratchpad',
   // WindowKit 窗口管理全局快捷键（与 src/core/ipc/WindowKitController.cpp 1:1 精确对齐）
   'WindowKit: Open Layout Editor': 'windowManager.hkOpenLayoutHub',
@@ -118,6 +119,7 @@ export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
       'Toggle Search',
       'Search In Current Folder',
       'Open Scratchpad',
+      'Open Codec',
     ],
   },
   {

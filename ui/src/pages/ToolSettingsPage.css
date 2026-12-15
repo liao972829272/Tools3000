@@ -1,0 +1,32 @@
+.utility-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+  padding-block-end: var(--spacing-xl);
+}
+.utility-settings__label,
+.utility-settings__controls,
+.utility-settings__colors {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+.utility-settings__colors { gap: 12px; padding: 4px; }
+.utility-settings__colors button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  cursor: pointer;
+  border-radius: 50%;
+  color: white;
+  border: 1px solid rgb(0 0 0 / 10%);
+  background: #969eab;
+}
+.utility-settings__colors [data-tint="orange"] { background: #ed9326; }
+.utility-settings__colors [data-tint="blue"] { background: #438ae0; }
+.utility-settings__colors [data-tint="mint"] { background: #32a585; }
+.utility-settings__colors [data-tint="purple"] { background: #9870dd; }
+.utility-settings__colors button[aria-pressed="true"],
+.utility-settings__colors button:hover { outline: 2px solid var(--primary); outline-offset: 2px; }

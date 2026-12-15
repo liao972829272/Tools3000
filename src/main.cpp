@@ -84,6 +84,7 @@
 #include "core/ipc/AutoStartPolicy.h"
 #include "tray/TrayIcon.h"
 #include "ui/SettingsWindow.h"
+#include "ui/ToolWindow.h"
 #include "ui/SearchWindow.h"
 #include "ui/IClipboardPopupHost.h"
 #include "ui/SlintClipboardWindow.h"
@@ -2012,24 +2013,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             cursorPt, fg, configuredKey.empty() ? "Alt+X" : configuredKey);
     });
 
-    // 计算稿纸全局热键：呼出设置中心并直达「计算稿纸」页面。
-    // 与热键总览单一事实源同步，用户可在设置中自由改键或清空（清空即彻底不注册）。
-    {
-        const tools3000::core::HotkeyDef scratchpadFallback{tools3000::core::ModKey::Alt, 'C'};
-        const auto scratchpadText = tools3000::core::ConfigManager::instance().get<std::string>(
-            "/hotkeys/Open Scratchpad", scratchpadFallback.toString());
-        const auto scratchpadHotkey = scratchpadText.empty() ? tools3000::core::HotkeyDef{}
-            : tools3000::core::HotkeyDef::fromString(scratchpadText).value_or(scratchpadFallback);
-        tools3000::core::HotkeyManager::instance().registerHotkey("Open Scratchpad", scratchpadHotkey, []() {
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                showSettingsWindow();
-                tools3000::ui::SettingsWindow::instance().navigateTo("/calculator");
-            });
-        });
-    }
-
     // 注册核心基础 IPC 处理器
     tools3000::core::MessageBridge::instance().registerBuiltinHandlers();
+    tools3000::ui::ToolWindow::registerModules();
 
     // 注册 QuickLook 快速预览 IPC 处理器
     tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.open", [](const nlohmann::json& params) -> nlohmann::json {
@@ -4439,6 +4425,8 @@ void shutdownSubsystems() {
     tools3000::tray::TrayIcon::instance().destroy();
     tools3000::core::UpdateChecker::instance().shutdown();
     // 先关闭所有 WebView 入口并卸下全局输入钩子，阻止新的 IPC 请求或高频输入回调进入即将卸载的插件 DLL。
+    tools3000::ui::ToolWindow::codec().destroy();
+    tools3000::ui::ToolWindow::scratchpad().destroy();
     tools3000::ui::SettingsWindow::instance().destroy();
     tools3000::ui::SearchWindow::instance().destroy();
     tools3000::ui::destroyAllClipboardPopupHosts();
@@ -4522,6 +4510,8 @@ static bool isAnyHostSurfaceActive() noexcept {
     return tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
            tools3000::core::KeyboardHook::instance().isRecordingMode() ||
            tools3000::ui::SpotlightOverlay::instance().isActive() ||
+           tools3000::ui::ToolWindow::codec().isVisible() ||
+           tools3000::ui::ToolWindow::scratchpad().isVisible() ||
            tools3000::ui::SettingsWindow::instance().isVisible() ||
            tools3000::ui::SearchWindow::instance().isVisible() ||
            tools3000::ui::isAnyClipboardPopupVisible() ||

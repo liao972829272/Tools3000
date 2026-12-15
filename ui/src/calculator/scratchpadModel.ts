@@ -99,7 +99,10 @@ export function createInitialState(name: string, now = Date.now()): ScratchpadSt
  */
 export function evaluateLine(input: string): CalculatorResult | null {
   if (!input.trim()) return null;
-  return evaluateSearchCalculator(input, { scratchpadMode: true });
+  // Accept "99x878" on paper, but keep hexadecimal literals such as 0xFF intact.
+  const expression = input.replace(/(\d+(?:\.\d+)?|\))(\s*)[xX](?=\s*[\d.(])/g,
+    (match, left: string, space: string) => left === '0' && !space ? match : left + '*');
+  return evaluateSearchCalculator(expression, { scratchpadMode: true });
 }
 
 /** 该行应带入下一行的文本：有结果时带纯净可复制的值，否则为空 */
@@ -185,7 +188,7 @@ function parseSheet(raw: unknown): ScratchpadSheet | null {
     if (line) parsedLines.push(line);
   }
   const lines = parsedLines.length > 0 ? parsedLines : [createLine()];
-  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Scratchpad';
+  const name = raw.name === '' ? '' : typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'Scratchpad';
   const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
     ? raw.createdAt
     : Date.now();

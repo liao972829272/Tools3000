@@ -590,6 +590,7 @@ set_target_properties(Plugin_DialogEnhancer PROPERTIES RUNTIME_OUTPUT_DIRECTORY 
 # ── 4. Tools3000 Host (可执行文件) ─────────────────────────────────────────────
 set(HOST_OTHER_SOURCES
     src/main.cpp
+    src/ui/ToolWindow.cpp
     src/ui/SlintClipboardWindow.cpp
     src/ui/FileLocksmithWindow.cpp
     src/ui/KeyboardPipeline.cpp

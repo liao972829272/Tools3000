@@ -8,6 +8,8 @@ import {
   Mouse,
   Keyboard,
   Camera,
+  Calculator,
+  CodeXml,
   Search,
   ClipboardList,
   TextCursorInput,
@@ -75,13 +77,14 @@ export interface TrayControlItem {
   order: number;
   /** 是否横跨两列并展示拨动滑块 */
   wide?: boolean;
+  half?: boolean;
   /** 自定义活跃判定 (例如手势区分 paused) */
   getCustomActive?: (activePlugins: Set<string>, extraState: TrayExtraState) => boolean;
 }
 
 /**
  * 托盘快捷功能开关注册表
- * 顺序严格对齐 routes.ts 单一事实源（12 枚常规模块组成 3x4 对称满格网格 + 满宽远控增强拨杆卡）。
+ * 顺序严格对齐 routes.ts 单一事实源（常规模块每行三项，远控开关占一行，两个浮窗工具并排）。
  * 未来无论扩展至多少模块，均由三段式滚动托盘控制舱自适应承载，绝不撑爆或截断底部退出栏。
  */
 export const TRAY_CONTROL_REGISTRY: TrayControlItem[] = [
@@ -226,6 +229,16 @@ export const TRAY_CONTROL_REGISTRY: TrayControlItem[] = [
     order: 100,
     wide: true,
     getCustomActive: (_activePlugins, { remoteBoostEnabled }) => Boolean(remoteBoostEnabled),
+  },
+  {
+    id: 'codec', pluginId: 'codec', labelKey: 'nav.codec', fallbackLabel: 'Codec',
+    descKey: 'plugins.items.codec.description', fallbackDesc: 'Codec and encoding tools',
+    icon: CodeXml, order: 110, half: true,
+  },
+  {
+    id: 'calculator', pluginId: 'calculator', labelKey: 'nav.calculator', fallbackLabel: 'Scratchpad',
+    descKey: 'plugins.items.calculator.description', fallbackDesc: 'Calculator scratchpad',
+    icon: Calculator, order: 120, half: true,
   },
 ];
 

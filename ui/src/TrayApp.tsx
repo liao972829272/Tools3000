@@ -14,6 +14,7 @@ import {
   Download,
   CheckCircle2,
 } from 'lucide-react';
+import { loadSettingsModules, setModuleEnabled } from './config/settingsModules';
 import { bridgeRequest, useBridgeEvent } from './hooks/useBridge';
 import { useTranslation } from 'react-i18next';
 import { useAppearance } from './hooks/useAppearance';
@@ -255,7 +256,7 @@ export default function TrayApp() {
         });
       })
       .catch(() => {});
-    const pluginsRequest = bridgeRequest<Array<{ id: string; active: boolean; enabled?: boolean; restartRequired?: boolean }>>('plugins.getAll')
+    const pluginsRequest = loadSettingsModules()
       .then((plugins) => {
         if (plugins.some((plugin) => typeof plugin.restartRequired === 'boolean')) {
           const needsRestart = plugins.some((plugin) => Boolean(plugin.restartRequired));
@@ -735,7 +736,7 @@ export default function TrayApp() {
     });
 
     try {
-      const res = await bridgeRequest<{ success?: boolean; restartRequired?: boolean }>('plugins.setEnabled', { id, enabled: willEnable });
+      const res = await setModuleEnabled(id, willEnable);
       if (res && res.success === false) {
         throw new Error('Plugin toggle rejected');
       }
@@ -993,7 +994,7 @@ export default function TrayApp() {
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={active}
-                  className={`tray-pill ${active ? 'tray-pill--active' : ''} ${isWide ? 'tray-pill--wide' : ''}`}
+                  className={`tray-pill ${active ? 'tray-pill--active' : ''} ${isWide ? 'tray-pill--wide' : item.half ? 'tray-pill--half' : ''}`}
                   onClick={(e) => void handleToggleItem(e, item)}
                   title={`${desc}: ${statusText}`}
                   aria-label={`${desc}: ${statusText}`}

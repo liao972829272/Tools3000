@@ -30,6 +30,7 @@ import {
   Command,
   Puzzle,
   Calculator,
+  CodeXml,
   type LucideIcon,
 } from 'lucide-react';
 import { KeyboardRemapIcon } from '../components/icons/KeyboardRemapIcon';
@@ -55,6 +56,7 @@ export type BuiltinNavId =
   | 'remote_boost'
   | 'picasa_viewer'
   | 'calculator'
+  | 'codec'
   | 'stats'
   | 'performance'
   | 'about';
@@ -75,7 +77,7 @@ export interface RouteItemConfig {
   toneEnd: string;       // 精工 Squircle 模块徽标渐变终止色
   canvasWidth?: PageCanvasWidth; // 内容画布语义天花板: reading (960px) / workspace (1280px)
   fallbackLabel?: string;
-  requiresPlugin?: 'gesture' | 'capture' | 'search' | 'clipboard' | 'text_expander' | 'window_manager' | 'keyboard_remapper' | 'dialogenhancer' | 'dialog_enhancer' | 'file_locksmith' | 'keycast' | 'spotlight' | 'remote_boost' | 'picasa_viewer';
+  requiresPlugin?: 'gesture' | 'capture' | 'search' | 'clipboard' | 'text_expander' | 'window_manager' | 'keyboard_remapper' | 'dialogenhancer' | 'dialog_enhancer' | 'file_locksmith' | 'keycast' | 'spotlight' | 'remote_boost' | 'picasa_viewer' | 'codec' | 'calculator';
 }
 
 export const APP_ROUTES: readonly RouteItemConfig[] = [
@@ -84,7 +86,7 @@ export const APP_ROUTES: readonly RouteItemConfig[] = [
   { id: 'plugins', labelKey: 'nav.plugins', subtitleKey: 'navSubtitle.plugins', category: 'system', icon: Boxes, toneStart: '#6366f1', toneEnd: '#4f46e5', canvasWidth: 'reading' },
   { id: 'hotkeys', labelKey: 'nav.hotkeys', subtitleKey: 'navSubtitle.hotkeys', category: 'system', icon: Command, toneStart: '#0ea5e9', toneEnd: '#2563eb', canvasWidth: 'reading' },
 
-  // ── 核心效率工具（MECE 4 域语义成对单一事实源：侧边栏 / 功能模块 / 托盘 100% 同序） ──
+  // ── 核心效率工具（与功能模块页保持同序） ──
   // 1. 高频捕获与剪贴流转
   { id: 'capture', labelKey: 'nav.capture', subtitleKey: 'navSubtitle.capture', category: 'core_tools', icon: Camera, toneStart: '#f43f5e', toneEnd: '#e11d48', canvasWidth: 'workspace', requiresPlugin: 'capture' },
   { id: 'history', labelKey: 'nav.history', subtitleKey: 'navSubtitle.history', category: 'core_tools', icon: History, toneStart: '#06b6d4', toneEnd: '#0891b2', canvasWidth: 'workspace', requiresPlugin: 'capture' },
@@ -105,8 +107,9 @@ export const APP_ROUTES: readonly RouteItemConfig[] = [
   { id: 'keycast', labelKey: 'nav.keycast', subtitleKey: 'navSubtitle.keycast', category: 'core_tools', icon: Keyboard, toneStart: '#eab308', toneEnd: '#ca8a04', canvasWidth: 'reading', requiresPlugin: 'keycast' },
   { id: 'spotlight', labelKey: 'nav.spotlight', subtitleKey: 'navSubtitle.spotlight', category: 'core_tools', icon: Sparkles, toneStart: '#ec4899', toneEnd: '#db2777', canvasWidth: 'reading', requiresPlugin: 'spotlight' },
   { id: 'remote_boost', labelKey: 'nav.remote_boost', subtitleKey: 'navSubtitle.remote_boost', category: 'core_tools', icon: Cast, toneStart: '#14b8a6', toneEnd: '#0d9488', canvasWidth: 'reading', requiresPlugin: 'remote_boost' },
-  // 5. 通用计算与速记（纯前端本地功能，无原生插件依赖，始终可用）
-  { id: 'calculator', labelKey: 'nav.calculator', subtitleKey: 'navSubtitle.calculator', category: 'core_tools', icon: Calculator, toneStart: '#14b8a6', toneEnd: '#0f766e', canvasWidth: 'workspace' },
+  // 5. 可单独启停的浮窗工具
+  { id: 'codec', labelKey: 'nav.codec', subtitleKey: 'codec.subtitle', category: 'core_tools', icon: CodeXml, toneStart: '#5389ff', toneEnd: '#3852d9', canvasWidth: 'reading', requiresPlugin: 'codec' },
+  { id: 'calculator', labelKey: 'nav.calculator', subtitleKey: 'navSubtitle.calculator', category: 'core_tools', icon: Calculator, toneStart: '#14b8a6', toneEnd: '#0f766e', canvasWidth: 'reading', requiresPlugin: 'calculator' },
 
   // ── 洞察与关于 ────────────────────────────────────────────────────────────
   { id: 'stats', labelKey: 'nav.stats', subtitleKey: 'navSubtitle.stats', category: 'insights', icon: BarChart3, toneStart: '#22c55e', toneEnd: '#16a34a', canvasWidth: 'workspace' },
@@ -114,7 +117,7 @@ export const APP_ROUTES: readonly RouteItemConfig[] = [
   { id: 'about', labelKey: 'nav.about', subtitleKey: 'navSubtitle.about', category: 'insights', icon: Info, toneStart: '#6366f1', toneEnd: '#8b5cf6', canvasWidth: 'reading' },
 ];
 
-export type PluginDomainGroupId = 'capture_flow' | 'input_control' | 'file_system' | 'present_remote';
+export type PluginDomainGroupId = 'capture_flow' | 'input_control' | 'file_system' | 'present_remote' | 'utilities';
 
 export interface PluginDomainGroupMeta {
   id: PluginDomainGroupId;
@@ -123,7 +126,7 @@ export interface PluginDomainGroupMeta {
 }
 
 /**
- * 功能模块页四大正交业务域分组单一事实源（与 APP_ROUTES 顺序严格一致）
+ * 功能模块页分组（与 APP_ROUTES 顺序严格一致）
  */
 export const PLUGIN_DOMAIN_GROUPS: readonly PluginDomainGroupMeta[] = [
   {
@@ -145,6 +148,11 @@ export const PLUGIN_DOMAIN_GROUPS: readonly PluginDomainGroupMeta[] = [
     id: 'present_remote',
     titleKey: 'plugins.domainPresentRemote',
     pluginIds: ['keycast', 'spotlight', 'remote_boost'],
+  },
+  {
+    id: 'utilities',
+    titleKey: 'toolSettings.group',
+    pluginIds: ['codec', 'calculator'],
   },
 ];
 

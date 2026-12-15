@@ -1,0 +1,15 @@
+/* uTools provides the frame. Use system fonts so the local plugin is self-contained. */
+:root {
+  --font-sans: system-ui, 'Microsoft YaHei UI', sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, monospace;
+  --font-medium: 500;
+  --danger: #c7303c;
+  --shadow-lg: 0 10px 28px #14245526;
+  --z-modal: 100;
+  color-scheme: light dark;
+}
+:root[data-theme="dark"] { --danger: #ff858b; }
+*, *::before, *::after { box-sizing: border-box; }
+body, p, h1 { margin: 0; }
+body { font-family: var(--font-sans); user-select: none; }
+button, select, input, textarea { font: inherit; }
