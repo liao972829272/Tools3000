@@ -11571,6 +11571,17 @@ impl Render for SearchAppView {
                             })),
                         )
                     })
+                    .when(!self.query.trim().is_empty(), |row| {
+                        row.child(div().id("tools-query").cursor_pointer()
+                            .px(px(8.)).py(px(5.)).rounded(px(6.)).bg(pal.surface_elevated)
+                            .text_color(pal.text_primary).text_size(px(12.))
+                            .child(if self.calc_result.is_some() { "稿纸" } else { "工具" })
+                            .on_click(cx.listener(|this, _, _, _| {
+                                crate::host_router::push_host_command(crate::host_router::HostUiCommand::ShowTools {
+                                    scratch: this.calc_result.is_some(), initial: Some(this.query.clone()),
+                                });
+                            })))
+                    })
                     // 浏览器网页直搜双段胶囊（一键用默认引擎搜 + 箭头速切任意引擎）
                     .when(self.settings.web_search.enabled, |row| {
                         let def_eng = self

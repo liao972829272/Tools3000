@@ -38,6 +38,7 @@ pub enum HostUiCommand {
         folder_scope: Option<Option<String>>,
         is_toggle: bool,
     },
+    ShowTools { scratch: bool, initial: Option<String> },
     ShowTodo {
         view: Option<String>,
         task_id: Option<String>,
@@ -173,6 +174,10 @@ fn handle_envelope(env: HostEnvelope) {
                 is_toggle: method == "toggle",
             });
         }
+        ("tools", "show") => push_host_command(HostUiCommand::ShowTools {
+            scratch: env.payload.get("scratch").and_then(Value::as_bool).unwrap_or(false),
+            initial: None,
+        }),
         ("todo", "show") | ("todo", "open") => {
             let view = env
                 .payload
@@ -358,7 +363,7 @@ pub fn try_connect_parent_pipe(diag: &GpuiHostDiagnostics) -> bool {
         return false;
     };
 
-    for target in ["settings", "search", "todo", "tray", "superpanel", "quicklook", "*"] {
+    for target in ["settings", "search", "tools", "todo", "tray", "superpanel", "quicklook", "*"] {
         register_target_handler(target, Arc::new(handle_envelope));
     }
 

@@ -1059,7 +1059,7 @@ impl TrayMenuView {
         h += 179.0;
 
         // 快捷动作列表
-        let mut action_rows = 1usize; // 偏好设置
+        let mut action_rows = 3usize; // 偏好设置、稿纸、小工具
         if todo_active {
             action_rows += 1;
         }
@@ -3921,6 +3921,20 @@ impl Render for TrayMenuView {
                                     cx,
                                 ))
                             })
+                            .child(self.render_action_row(
+                                "scratchpad", "calculator", "计算稿纸".into(), "Alt+C", pal,
+                                |_, _, _, _| {
+                                    hide_own_window_by_title(TRAY_WINDOW_TITLE);
+                                    push_host_command(HostUiCommand::ShowTools { scratch: true, initial: None });
+                                }, cx,
+                            ))
+                            .child(self.render_action_row(
+                                "codec", "code", "小工具".into(), "Ctrl+Alt+E", pal,
+                                |_, _, _, _| {
+                                    hide_own_window_by_title(TRAY_WINDOW_TITLE);
+                                    push_host_command(HostUiCommand::ShowTools { scratch: false, initial: None });
+                                }, cx,
+                            ))
                             .when(todo_active, |col| {
                                 col.child(self.render_action_row(
                                     "todo",

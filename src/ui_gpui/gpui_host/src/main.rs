@@ -25,6 +25,7 @@ mod typography;
 mod ui_primitives;
 mod views;
 mod window_shell;
+mod tools;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -224,6 +225,8 @@ fn is_search_show_epoch_current(gate: &Arc<Mutex<SearchVisibilityGate>>, epoch: 
 struct OpenWindows {
     settings: Option<(AnyWindowHandle, Entity<SettingsAppView>)>,
     search: Option<(AnyWindowHandle, Entity<SearchAppView>)>,
+    tools: Option<(AnyWindowHandle, Entity<tools::ToolView>)>,
+    opening_tools: bool,
     todo: Option<(AnyWindowHandle, Entity<TodoAppView>)>,
     reminder: Option<(AnyWindowHandle, Entity<TodoReminderView>)>,
     tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
@@ -350,6 +353,10 @@ impl OpenWindows {
             }
             any_closed = true;
         }
+        if self.tools.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.tools = None;
+            any_closed = true;
+        }
         if self.todo.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.todo = None;
             any_closed = true;
@@ -399,6 +406,7 @@ impl OpenWindows {
     fn has_any_window_or_opening(&self) -> bool {
         self.settings.is_some()
             || self.search.is_some()
+            || self.tools.is_some() || self.opening_tools
             || self.todo.is_some()
             || self.reminder.is_some()
             || self.tray.is_some()
@@ -1639,6 +1647,10 @@ fn main() {
             let initial_query = parse_flag_value("--query");
             let initial_todo_view = parse_flag_value("--todo-view");
             match open_mode.as_str() {
+                "scratchpad" | "tools" => tools::open(
+                    wins.clone(), open_mode == "scratchpad", initial_query.clone(),
+                    initial_dark, initial_accent.clone(), cx,
+                ),
                 "todo" => {
                     open_or_focus_todo(
                         wins.clone(),
@@ -1818,6 +1830,13 @@ fn main() {
                                 let _ = cx.update(|cx| {
                                     open_or_focus_search(w, initial_query, folder_scope, is_toggle, dk, a, cx);
                                 });
+                            }
+                            HostUiCommand::ShowTools { scratch, initial } => {
+                                let w = wins.clone();
+                                w.borrow_mut().mark_active();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| tools::open(w, scratch, initial, dk, a, cx));
                             }
                             HostUiCommand::ShowTodo { view, task_id } => {
                                 let w = wins.clone();
@@ -2040,6 +2059,13 @@ fn main() {
                                     }
                                     let settings_slot = w.borrow().settings.clone();
                                     let search_slot = w.borrow().search.clone();
+                                    if let Some((h, v)) = w.borrow().tools.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |view, cx| {
+                                            view.dark = dk;
+                                            view.accent = ac.clone();
+                                            cx.notify();
+                                        }));
+                                    }
                                     let todo_slot = w.borrow().todo.clone();
                                     let reminder_slot = w.borrow().reminder.clone();
                                     let tray_slot = w.borrow().tray.clone();
