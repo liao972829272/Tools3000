@@ -17,6 +17,7 @@ struct Book{
     sheets:Vec<String>,
     sheet:usize,
     history:Vec<String>,
+    names:Vec<String>,
     order:Vec<usize>,
     hidden:Vec<usize>,
     tint:usize,
@@ -27,6 +28,7 @@ impl Book{
     fn normalize(&mut self){
         if self.sheets.is_empty(){self.sheets.push(String::new())}
         self.sheet=self.sheet.min(self.sheets.len()-1);
+        self.names.resize(self.sheets.len(),String::new());
         let mut order=vec![];
         for i in self.order.iter().copied().chain(0..TOOLS.len()){
             if i<TOOLS.len() && !order.contains(&i){order.push(i)}
@@ -51,6 +53,42 @@ impl Book{
         tmp.persist(path).map_err(|e|e.error)?;
         Ok(())
     }
+    fn import(&mut self,raw:&str)->Result<(),String>{
+        // Read the original calculator's exported JSON as well as the native backup.
+        let data:serde_json::Value=serde_json::from_str(raw).map_err(|e|e.to_string())?;
+        let src=data.get("sheets").and_then(|s|s.as_array()).ok_or("缺少稿纸列表")?;
+        if src.is_empty()||src.len()>50{return Err("稿纸数量无效".into())}
+        let mut incoming=Book::default();
+        for sheet in src{
+            if sheet.is_string(){
+                incoming=serde_json::from_value(data.clone()).map_err(|e|e.to_string())?;
+                break
+            }
+            let lines=sheet["lines"].as_array().ok_or("稿纸内容无效")?;
+            if lines.len()>2000{return Err("超过 2000 行".into())}
+            let mut text=vec![];
+            for l in lines{
+                let s=l["input"].as_str().ok_or("稿纸行无效")?;
+                let note=l["note"].as_str().unwrap_or("");
+                text.push(if note.is_empty(){s.to_string()}else{format!("{s} # {note}")});
+            }
+            incoming.sheets.push(text.join("\n"));
+            incoming.names.push(sheet["name"].as_str().unwrap_or("").to_string());
+        }
+        incoming.normalize();
+        let empty=self.sheets.len()==1&&self.sheets[0].is_empty();
+        if !empty&&self.sheets.len()+incoming.sheets.len()>50{return Err("导入后超过 50 张稿纸".into())}
+        if empty{self.sheets.clear();self.names.clear()}
+        self.sheet=self.sheets.len()+incoming.sheet;
+        self.sheets.extend(incoming.sheets);
+        self.names.extend(incoming.names);
+        self.history.extend(incoming.history);
+        self.history.truncate(300);
+        if data.get("order").is_some(){
+            self.order=incoming.order;self.hidden=incoming.hidden;self.tint=incoming.tint;
+        }
+        Ok(())
+    }
     fn remember(&mut self,raw:&str){
         for line in raw.lines().filter(|s|result(s).is_some()){
             self.history.retain(|x|x!=line);
@@ -61,15 +99,31 @@ impl Book{
 }
 fn store_path()->PathBuf{
     if let Ok(exe)=std::env::current_exe(){
-        if let Some(dir)=exe.parent().filter(|p|p.join("portable.flag").exists()){
+        if let Some(dir)=exe.parent().filter(|p|p.join("portable.flag").is_file() || p.join("data").is_dir()){
             return dir.join("data").join("workbench.json")
         }
     }
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Tools3000").join("workbench.json")
 }
 fn result(line:&str)->Option<String>{
-    let expr=line.split('#').next()?.trim().trim_end_matches('=');
-    eval_quick_calculator(expr).map(|r|r.display_value)
+    let s=line.split('#').next()?.trim().trim_matches('=').trim();
+    if s.is_empty() || s.len()>158{return None}
+    // The notebook accepts lone numbers and date-like subtractions. Preserve hex prefixes.
+    let mut expr=String::from("=");
+    for(i,ch) in s.char_indices(){
+        if matches!(ch,'x'|'X'){
+            let left=s[..i].trim_end();
+            let right=s[i+1..].trim_start();
+            let last=left.rsplit(|c:char|!c.is_ascii_digit()).next().unwrap_or("");
+            if !(last=="0" && s[..i].ends_with('0'))
+                && (!last.is_empty() || left.ends_with(')'))
+                && right.starts_with(|c:char| c.is_ascii_digit()||c=='('||c=='.'){
+                expr.push('*');continue
+            }
+        }
+        expr.push(ch);
+    }
+    eval_quick_calculator(&expr).map(|r|r.display_value)
 }
 fn calculate(s:&str)->String{
     s.lines().enumerate().filter_map(|(i,line)|result(line).map(|v|format!("{}    {}  =  {}",i+1,line.split('#').next().unwrap().trim().trim_end_matches('='),v))).collect::<Vec<_>>().join("\n")
@@ -106,6 +160,7 @@ pub(super) struct ToolView{
     input:Entity<TextareaState>,book:Book,path:PathBuf,storage_error:bool,
     scratch:bool,tool:usize,mode:usize,draft:String,output:String,
     menu:bool,history:bool,pinned:bool,confirm:bool,
+    message:String,keypad:bool,
 }
 impl ToolView{
     fn new(scratch:bool,initial:Option<String>,dark:bool,accent:String,window:&mut Window,cx:&mut Context<Self>)->Self{
@@ -134,7 +189,7 @@ impl ToolView{
                 cx.notify();
             }
         }).detach();
-        let mut view=Self{dark,accent,book,path,storage_error,input,tool,mode:0,scratch,draft:String::new(),output:String::new(),menu:false,history:false,pinned:false,confirm:false};
+        let mut view=Self{message:String::new(),keypad:false,dark,accent,book,path,storage_error,input,tool,mode:0,scratch,draft:String::new(),output:String::new(),menu:false,history:false,pinned:false,confirm:false};
         view.switch(scratch,initial,window,cx);
         view
     }
@@ -142,12 +197,14 @@ impl ToolView{
         if !self.storage_error && self.book.save(&self.path).is_err(){self.storage_error=true}
     }
     fn switch(&mut self,scratch:bool,initial:Option<String>,window:&mut Window,cx:&mut Context<Self>){
+        self.message.clear();
         self.scratch=scratch;self.menu=false;self.history=false;self.confirm=false;
         if let Some(text)=initial{
             if scratch{
                 if self.book.sheets.len()<50{
                     self.book.sheet=self.book.sheets.len();
                     self.book.sheets.push(text);
+                    self.book.names.push(String::new());
                     self.save();
                 }
             }else{
@@ -248,7 +305,8 @@ impl Render for ToolView{
         }else if scratch{
             side=side.child(btn!("add","+ 新建稿纸",false,|v,w,c|v.switch(true,Some(String::new()),w,c)));
             for(i,s)in self.book.sheets.iter().enumerate(){
-                let name=s.lines().next().unwrap_or("").chars().take(12).collect::<String>();
+                let title=&self.book.names[i];
+                let name=if title.is_empty(){s.lines().next().unwrap_or("")}else{title}.chars().take(12).collect::<String>();
                 side=side.child(btn!(format!("sheet-{i}"),format!("{:02}  {name}",i+1),current==i,move|v,w,c|{
                     v.book.sheet=i;v.switch(true,None,w,c);v.save();
                 }));
@@ -282,6 +340,7 @@ impl Render for ToolView{
             modes=modes.child(div().text_color(p.text_muted).child("每行一个算式，# 后可写备注。也可直接记笔记。"))
                 .child(btn!("delete",if self.confirm{"确认删除"}else{"删除本页"},false,|v,w,c|{
                     if !v.confirm{v.confirm=true;return}
+                    v.book.names.remove(v.book.sheet);
                     v.book.sheets.remove(v.book.sheet);v.book.normalize();v.switch(true,None,w,c);v.save();
                 }));
         }else{
@@ -296,7 +355,37 @@ impl Render for ToolView{
                 let text=if v.scratch{calculate(&v.book.sheets[v.book.sheet])}else{v.output.clone()};
                 if !text.is_empty(){c.write_to_clipboard(ClipboardItem::new_string(text))}
             }));
-        if !scratch{
+        if scratch{
+            actions=actions
+                .child(btn!("keys","键盘",self.keypad,|v,_,_|v.keypad=!v.keypad))
+                .child(btn!("backup","导出稿纸",false,|v,_,_|{
+                    if let Some(path)=rfd::FileDialog::new().set_file_name("notebook.json").save_file(){
+                        let mut snapshot=serde_json::to_value(&v.book).unwrap_or_default();
+                        if let Some(map)=snapshot.as_object_mut(){map.remove("recent");}
+                        v.message=match std::fs::write(path,snapshot.to_string()){
+                            Ok(_)=>"已导出稿纸、计算历史和菜单偏好".into(),Err(e)=>e.to_string(),
+                        };
+                    }
+                }))
+                .child(btn!("restore","导入稿纸",false,|v,w,c|{
+                    if let Some(path)=rfd::FileDialog::new().add_filter("JSON",&["json"]).pick_file(){
+                        if path.metadata().map_or(true,|m|m.len()>16<<20){v.message="请选择小于 16 MiB 的文件".into();return}
+                        match std::fs::read_to_string(path).map_err(|e|e.to_string()).and_then(|s|v.book.import(&s)){
+                            Ok(_)=>{v.save();v.switch(true,None,w,c);v.message="已导入".into()},
+                            Err(e)=>v.message=e,
+                        }
+                    }
+                }));
+            if self.keypad{
+                for key in ["7","8","9","/","4","5","6","*","1","2","3","-","0",".","%","+","(",")","⌫","↵"]{
+                    actions=actions.child(btn!(format!("key-{key}"),key,false,move|v,w,c|{
+                        let s=&mut v.book.sheets[v.book.sheet];
+                        match key{"⌫"=>{s.pop();},"↵"=>s.push('\n'),_=>s.push_str(key)}
+                        v.save();v.switch(true,None,w,c);
+                    }));
+                }
+            }
+        }else{
             actions=actions.child(btn!("file","打开文件",false,|v,w,c|{
                 if let Some(files)=rfd::FileDialog::new().pick_files(){v.import(&files,w,c)}
             })).child(btn!("clear","清空",false,|v,w,c|{
@@ -318,7 +407,8 @@ impl Render for ToolView{
             .child(actions)
             .child(div().flex_1().min_h_0().bg(p.paper_bg).rounded(px(8.)).p(px(12.)).id("workbench-result").overflow_y_scrollbar()
                 .child(output.chars().take(6000).collect::<String>()))
-            .child(div().text_size(px(12.)).text_color(p.text_muted).child(hint));
+            .child(div().text_size(px(12.)).text_color(p.text_muted)
+                .child(if self.message.is_empty()||self.storage_error{hint.to_string()}else{self.message.clone()}));
         v_flex().size_full().bg(p.window_bg).text_color(p.text_primary).text_size(px(14.))
             .on_drop(cx.listener(|v,paths:&ExternalPaths,w,c|v.import(paths.paths(),w,c)))
             .child(TitleBar::new().child(div().child(TITLE)))
@@ -343,6 +433,22 @@ mod tests{
         assert_eq!(loaded.history.len(),1);
         assert!(calculate(&loaded.sheets[0]).contains("21"));
         assert_eq!(loaded.visible().next(),Some(8));assert_eq!(loaded.visible().count(),8);
+    }
+    #[test]fn paper_expressions(){
+        for (source,expected) in [("10X12","120"),("0x10+1","17"),("99x878","86922"),
+            ("2026-12-03","2011"),("42","42"),("200 + 15%","230"),("2^3^2","512")] {
+            assert_eq!(result(source).unwrap().replace(',',""),expected,"{source}");
+        }
+        assert!(result("仅备注").is_none());
+        assert!(result("10/0").is_none());
+    }
+    #[test]fn import_legacy(){
+        let mut b=Book::default();b.normalize();
+        b.import(r#"{"sheets":[{"name":"旧纸","lines":[{"input":"2*6","note":"价格"}]}]}"#).unwrap();
+        assert_eq!(b.sheets[0],"2*6 # 价格");
+        assert_eq!(b.names[0],"旧纸");
+        assert!(b.import(r#"{"sheets":[{}]}"#).is_err());
+        assert_eq!(b.sheets.len(),1);
     }
     #[test]fn repair_menu(){
         let mut b=Book{order:vec![2,2,888],hidden:(0..9).collect(),..Default::default()};

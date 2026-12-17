@@ -210,6 +210,8 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
 
 #[derive(Debug, Clone, Default)]
 struct TrayShortcuts {
+    scratchpad: Option<String>,
+    codec: Option<String>,
     todo: String,
     screenshot: String,
     recording: String,
@@ -1431,6 +1433,8 @@ impl TrayMenuView {
                     self.update_banner = banner;
                 }
                 TrayAsyncPatch::Hotkeys(map) => {
+                    self.shortcuts.scratchpad = map.get("Open Scratchpad").cloned();
+                    self.shortcuts.codec = map.get("Open Codec").cloned();
                     if let Some(s) = map.get("Open To Do") {
                         self.shortcuts.todo = s.clone();
                     }
@@ -3922,14 +3926,14 @@ impl Render for TrayMenuView {
                                 ))
                             })
                             .child(self.render_action_row(
-                                "scratchpad", "calculator", "计算稿纸".into(), "Alt+C", pal,
+                                "scratchpad", "calculator", "计算稿纸".into(), self.shortcuts.scratchpad.as_deref().unwrap_or("Alt+C"), pal,
                                 |_, _, _, _| {
                                     hide_own_window_by_title(TRAY_WINDOW_TITLE);
                                     push_host_command(HostUiCommand::ShowTools { scratch: true, initial: None });
                                 }, cx,
                             ))
                             .child(self.render_action_row(
-                                "codec", "code", "小工具".into(), "Ctrl+Alt+E", pal,
+                                "codec", "code", "小工具".into(), self.shortcuts.codec.as_deref().unwrap_or("Ctrl+Alt+E"), pal,
                                 |_, _, _, _| {
                                     hide_own_window_by_title(TRAY_WINDOW_TITLE);
                                     push_host_command(HostUiCommand::ShowTools { scratch: false, initial: None });

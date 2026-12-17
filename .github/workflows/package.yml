@@ -58,6 +58,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             src/keyboard_remapper/rust_engine
             src/cli
@@ -94,9 +95,10 @@ jobs:
 
       - name: GPUI 工作台单元测试
         run: |
-          cargo test --release --target x86_64-pc-windows-msvc --manifest-path src/ui_gpui/Cargo.toml tools:: -- --nocapture
+          node scripts/gates/run-static-gates.mjs
+          if ($LASTEXITCODE) { throw "Static gates failed" }
+          cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src/ui_gpui/Cargo.toml tools:: -- --nocapture
           if ($LASTEXITCODE) { throw "GPUI tests failed" }
-          Copy-Item src/ui_gpui/Cargo.lock $env:RUNNER_TEMP/gpui.lock
           rustfmt --edition 2021 src/ui_gpui/gpui_host/src/tools/mod.rs
       - uses: actions/upload-artifact@v4
         if: always()
@@ -134,10 +136,8 @@ jobs:
           if ($LASTEXITCODE) { throw "Plugin tests failed" }
           npm --prefix plugin-source/ui run build:utools
           if ($LASTEXITCODE) { throw "Plugin build failed" }
-          Compress-Archive -Path plugin-source/ui/dist-utools/* -DestinationPath "Output/Tools3000-$env:VERSION_TAG-utools-dev.zip"
-          $files = @(Get-ChildItem Output/Tools3000-* -File | Where-Object Extension -in '.exe','.zip')
-          if ($files.Count -ne 3) { throw "Missing package" }
-          $files | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLower())  $($_.Name)" } | Set-Content Output/SHA256SUMS.txt
+          ./scripts/Verify-PreviewPackages.ps1 -Arch $env:TARGET_ARCH
+
       - name: 上传三个包和校验清单
         id: upload
         uses: actions/upload-artifact@v7

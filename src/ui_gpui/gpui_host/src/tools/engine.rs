@@ -11,11 +11,12 @@ pub const MODES: [&[&str]; 9] = [
     &["编码","解码"], &["10","2","8","16","36"], &["转义","还原","U+","HTML"],
     &["格式化","压缩","转义","还原","树形","CSV","XML","Schema","TypeScript","Python"], &["图片解码"],
 ];
+const URL_SAFE: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 type ResultText = Result<String,String>;
 pub fn detect(s:&str)->usize {
     let s=s.trim();
-    if s.starts_with(['{','[']) {7}
-    else if uuid::Uuid::parse_str(s).is_ok() {2}
+    if uuid::Uuid::parse_str(s).is_ok() {2}
+    else if s.starts_with(['{','[']) {7}
     else if matches!(s.len(),10|13) && s.parse::<i64>().is_ok(){1}
     else if s.starts_with("0x")||s.starts_with("0b"){5}
     else if s.contains("\\u") || s.contains("U+") || s.contains("&#"){6}
@@ -94,7 +95,7 @@ pub fn convert(tool:usize,mode:usize,input:&str)->ResultText{
             Ok(if mode==1{out.to_uppercase()}else{out})
         }
         3=>{let h=hashes(input.as_bytes());Ok(if mode==1{h.to_uppercase()}else{h})}
-        4 if mode==0=>Ok(utf8_percent_encode(input,&NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~')).to_string()),
+        4 if mode==0=>Ok(utf8_percent_encode(input,URL_SAFE).to_string()),
         4=>percent_decode_str(input).decode_utf8().map(|s|s.into_owned()).map_err(|_|"URL 编码错误".into()),
         5=>{
             if s.len()>4096{return Err("数值太长".into())}
@@ -118,6 +119,7 @@ pub fn convert(tool:usize,mode:usize,input:&str)->ResultText{
     }
 }
 fn json(s:&str,mode:usize)->ResultText{
+    let s=s.trim_start_matches('\u{feff}');
     if mode==2{return Ok(Value::String(s.into()).to_string())}
     let val:Value=serde_json::from_str(s).map_err(|e|e.to_string())?;
     fn tree(v:&Value,key:&str,depth:usize,out:&mut String){
@@ -151,8 +153,33 @@ fn json(s:&str,mode:usize)->ResultText{
             _=>schema(v)["type"].as_str().unwrap().into(),
         }
     }
+    // Reflow only whitespace outside JSON strings. Using Value::to_string here would
+    // change original key ordering, duplicate keys and decimal/integer spellings.
+    fn layout(s:&str,pretty:bool)->String{
+        let mut out=String::new();
+        let mut quoted=false;let mut slash=false;let mut depth=0usize;let mut prev=' ';
+        for c in s.chars(){
+            if quoted{
+                out.push(c);
+                if slash{slash=false}else if c=='\\'{slash=true}else if c=='"'{quoted=false}
+                continue
+            }
+            if c.is_whitespace(){continue}
+            let closing=matches!(c,']'|'}');
+            if closing{depth=depth.saturating_sub(1)}
+            if pretty && (prev==',' || (closing!=matches!(prev,'['|'{'))){
+                out.push('\n');out.push_str(&"  ".repeat(depth));
+            }
+            out.push(c);
+            if c==':' && pretty{out.push(' ')}
+            if matches!(c,'['|'{'){depth+=1}
+            if c=='"'{quoted=true}
+            prev=c;
+        }
+        out
+    }
     Ok(match mode{
-        1=>val.to_string(),
+        0|1=>layout(s,mode==0),
         3=>val.as_str().ok_or("请输入 JSON 字符串")?.to_owned(),
         4=>{let mut out=String::new();tree(&val,"$",0,&mut out);out}
         5=>{
@@ -187,6 +214,8 @@ mod tests{
     #[test]fn json_large_id(){
         let sample=r#"{"id":9007199254740993}"#;
         assert_eq!(convert(7,1,sample).unwrap(),sample);
+        let raw=r#"{"z":-0,"a":[5.00e-7,"x, y",{}]}"#;
+        assert_eq!(convert(7,1,&convert(7,0,raw).unwrap()).unwrap(),raw);
         assert!(convert(7,0,"{").is_err());
         assert!(convert(7,8,sample).unwrap().contains("number"));
     }
