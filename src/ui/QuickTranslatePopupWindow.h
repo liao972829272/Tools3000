@@ -40,6 +40,8 @@ public:
         Loading = 1,
         Ready = 2,
         Error = 3,
+        Empty = 4,
+        Pending = 5,
     };
 
     enum class HitButton : uint8_t {
@@ -52,6 +54,7 @@ public:
         SwapLang = 6,
         TargetLang = 7,
         ProviderBadge = 8,
+        ClearSource = 9,
     };
 
     struct LanguagePair {
@@ -74,7 +77,8 @@ public:
         POINT anchorPt,
         bool bypassCache = false,
         const std::string& targetLangOverride = {},
-        const std::string& sourceLangOverride = {});
+        const std::string& sourceLangOverride = {},
+        bool preserveManualEdit = false);
 
     /// 显式切换深浅主题/强调色时同步刷新可见浮窗
     void reloadTheme();
@@ -138,7 +142,8 @@ private:
         const std::string& sourcePref,
         const std::string& targetPref,
         const std::string& effectiveTarget,
-        POINT anchorPt);
+        POINT anchorPt,
+        bool preserveManualEdit = false);
     void updateLoadingStageOnUiThread(
         uint64_t requestId,
         const std::string& stageTextUtf8,
@@ -154,14 +159,34 @@ private:
         uint64_t requestId,
         const std::string& errorMessage,
         const std::string& providerLabel);
+    void presentEmptyOnUiThread(uint64_t requestId, POINT anchorPt);
 
     void cancelActiveWorkerLocked();
     void ensureWindowCreated();
+    void createSourceEdit(HWND parent);
+    void ensureSourceEditStyling();
+    void setSourceEditTextProgrammatically(const std::string& textUtf8, bool caretAtEnd);
+    std::string readSourceEditUtf8() const;
+    std::wstring readSourceEditWide() const;
+    bool hasRawSourceInput() const;
+    void invalidateInFlightOnUiThread();
+    void focusSourceEdit();
+    void handleSourceEditChanged();
+    void scheduleDebounceTranslation();
+    void cancelDebounceTranslation();
+    void translateSourceEditNow(bool bypassCache);
+    void clearSourceAndTranslation();
+    static LRESULT CALLBACK editSubclassProc(
+        HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR idSubclass, DWORD_PTR refData);
     bool createDeviceResources();
     void discardDeviceResources();
     void rebuildTextFormats();
     void rebuildLayoutsAndResize(bool repositionAtAnchor);
     void render();
+    void showProviderTip();
+    void hideProviderTip();
+    HWND m_providerTip = nullptr;
+    std::wstring m_providerTipText;
     float measureBadgeTextWidth(const std::wstring& text) const;
     HitButton hitTestButton(POINT clientPt) const noexcept;
     void copyTranslationToClipboard();
@@ -199,9 +224,14 @@ private:
     std::string m_effectiveTargetLang = "zh-CN";
     std::string m_lastDistinctTarget;
     bool m_fromClipboard = false;
+    bool m_manualInput = false;
     bool m_pinned = false;
     bool m_menuOpen = false;
     bool m_copiedFeedbackActive = false;
+    bool m_programmaticEditUpdate = false;
+    ULONGLONG m_debounceDue = 0;
+    bool m_editImeComposing = false;
+    bool m_swallowReturnChar = false;
     int m_loadingFrame = 0;
     POINT m_anchorPt{0, 0};
     float m_dpiScale = 1.0f;
@@ -223,8 +253,20 @@ private:
     D2D1_RECT_F m_closeBtnRect{};
     D2D1_RECT_F m_copyBtnRect{};
     D2D1_RECT_F m_retryBtnRect{};
+    D2D1_RECT_F m_sourceCardRect{};
+    D2D1_RECT_F m_clearSourceBtnRect{};
     D2D1_RECT_F m_bodyViewportRect{};
     float m_bodyContentHeight = 0.0f;
+
+    // 原文可编辑输入框（原生 Win32 EDIT 子控件）
+    HWND m_sourceEditHwnd = nullptr;
+    HFONT m_editFont = nullptr;
+    float m_editFontDpi = 0.0f;
+    HBRUSH m_editBgBrush = nullptr;
+    COLORREF m_editBgColor = 0;
+    COLORREF m_editTextColor = 0;
+    COLORREF m_editMutedColor = 0;
+    bool m_editBgColorValid = false;
 
     // Direct2D / DirectWrite 资源
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
@@ -234,7 +276,6 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_sourceFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_bodyFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_btnFormat;
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> m_sourceLayout;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> m_bodyLayout;
 };
 

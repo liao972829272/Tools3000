@@ -19,6 +19,7 @@
 
 #include <shellscalingapi.h>
 #include <windowsx.h>
+#include <commctrl.h>
 
 #include <algorithm>
 #include <array>
@@ -29,6 +30,7 @@
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "shcore.lib")
+#pragma comment(lib, "comctl32.lib")
 
 namespace tools3000::ui {
 
@@ -37,6 +39,14 @@ namespace {
 constexpr const wchar_t* kPopupClassName = L"Tools3000_QuickTranslatePopup";
 constexpr UINT_PTR kTimerLoadingAnim = 1;
 constexpr UINT_PTR kTimerCopyReset = 2;
+constexpr UINT_PTR kTimerDebounce = 3;
+constexpr UINT kControlIdSourceEdit = 1001;
+constexpr UINT_PTR kEditSubclassId = 2001;
+constexpr UINT kDebounceMs = 500;
+constexpr int kMaxSourceLines = 5;
+constexpr float kSourceLineHeightDip = 19.0f;
+constexpr float kSourceMinHeightDip = 20.0f;
+constexpr float kSourceClearAreaDip = 26.0f;
 
 constexpr const char* kCfgQuickSourceLang = "/translate/quickSourceLang";
 constexpr const char* kCfgQuickTargetLang = "/translate/quickTargetLang";
@@ -474,6 +484,7 @@ bool QuickTranslatePopupWindow::initialize(HINSTANCE hInstance) {
 }
 
 void QuickTranslatePopupWindow::shutdown() {
+    hideProviderTip();
     m_shuttingDown.store(true, std::memory_order_release);
     {
         std::lock_guard lock(m_workerMutex);
@@ -488,13 +499,24 @@ void QuickTranslatePopupWindow::shutdown() {
     m_sourceFormat.Reset();
     m_bodyFormat.Reset();
     m_btnFormat.Reset();
-    m_sourceLayout.Reset();
     m_bodyLayout.Reset();
+    m_sourceEditHwnd = nullptr;
 
     if (HWND hwnd = m_hwnd.exchange(nullptr, std::memory_order_acq_rel)) {
         KillTimer(hwnd, kTimerLoadingAnim);
         KillTimer(hwnd, kTimerCopyReset);
+        KillTimer(hwnd, kTimerDebounce);
         DestroyWindow(hwnd);
+    }
+    if (m_editFont) {
+        DeleteObject(m_editFont);
+        m_editFont = nullptr;
+        m_editFontDpi = 0.0f;
+    }
+    if (m_editBgBrush) {
+        DeleteObject(m_editBgBrush);
+        m_editBgBrush = nullptr;
+        m_editBgColorValid = false;
     }
     if (m_helperOwnerHwnd) {
         DestroyWindow(m_helperOwnerHwnd);
@@ -515,6 +537,15 @@ void QuickTranslatePopupWindow::cancelActiveWorkerLocked() {
 void QuickTranslatePopupWindow::triggerQuickTranslate(
     POINT cursorPt, HWND foregroundHwnd, const std::string& hotkeyDisplay) {
     if (m_shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    // Re-focusing the current editor must not cancel its translation.
+    const HWND popup = m_hwnd.load(std::memory_order_acquire);
+    if (popup && foregroundHwnd == popup && IsWindowVisible(popup)) {
+        tools3000::core::MainThreadDispatcher::instance().post([this]() {
+            if (isVisible()) focusSourceEdit();
+        });
         return;
     }
 
@@ -561,14 +592,13 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
                 return;
             }
 
+            // 3. 未捕获到任何文本时不再 toast 拦截，而是打开空白翻译框并聚焦输入区
             if (cleaned.empty()) {
-                const bool zh = tools3000::core::isUiLanguageChinese();
-                const std::string keyLabel = hotkeyDisplay.empty() ? "Alt+X" : hotkeyDisplay;
-                const std::wstring msg = zh
-                    ? (L"请先选中或复制要翻译的文字后再按 " + tools3000::core::WinUtils::utf8ToWstring(keyLabel))
-                    : (L"Select or copy text first before pressing " + tools3000::core::WinUtils::utf8ToWstring(keyLabel));
-                LOG_INFO("Global translate skipped: no selected or clipboard text available");
-                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                LOG_INFO("Global translate opened empty editor: reqId={}", reqId);
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [this, reqId, cursorPt]() {
+                        presentEmptyOnUiThread(reqId, cursorPt);
+                    });
                 return;
             }
 
@@ -597,7 +627,7 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
                 [this, reqId, cleaned, fromClipboard, providerLabel, sourcePref, targetPref, effectiveTarget, cursorPt]() {
                     presentLoadingOnUiThread(
                         reqId, cleaned, fromClipboard, providerLabel,
-                        sourcePref, targetPref, effectiveTarget, cursorPt);
+                        sourcePref, targetPref, effectiveTarget, cursorPt, false);
                 });
 
             // 4. 异步调用统一 TranslationService 单一事实源（挂载长耗时阶段回调：重试/切备用引擎/分批进度）
@@ -686,12 +716,14 @@ void QuickTranslatePopupWindow::translateTextAsync(
     POINT anchorPt,
     bool bypassCache,
     const std::string& targetLangOverride,
-    const std::string& sourceLangOverride) {
+    const std::string& sourceLangOverride,
+    bool preserveManualEdit) {
     if (m_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
     const std::string cleaned = sanitizeAndTrimInput(textUtf8);
     if (cleaned.empty()) {
+        presentEmptyOnUiThread(m_requestSeq.fetch_add(1, std::memory_order_acq_rel) + 1, anchorPt);
         return;
     }
 
@@ -718,10 +750,10 @@ void QuickTranslatePopupWindow::translateTextAsync(
     const std::string providerLabel = formatProviderDisplayLabel(settings);
 
     tools3000::core::MainThreadDispatcher::instance().post(
-        [this, reqId, cleaned, fromClipboard, providerLabel, sourcePref, targetPref, effectiveTarget, anchorPt]() {
+        [this, reqId, cleaned, fromClipboard, providerLabel, sourcePref, targetPref, effectiveTarget, anchorPt, preserveManualEdit]() {
             presentLoadingOnUiThread(
                 reqId, cleaned, fromClipboard, providerLabel,
-                sourcePref, targetPref, effectiveTarget, anchorPt);
+                sourcePref, targetPref, effectiveTarget, anchorPt, preserveManualEdit);
         });
 
     std::jthread prevWorker;
@@ -844,7 +876,494 @@ void QuickTranslatePopupWindow::ensureWindowCreated() {
     // 本浮窗是可交互 ID2D1HwndRenderTarget 弹窗，叠加 WS_EX_LAYERED 会导致客户区全透明成空框且鼠标点击穿透。
     SetPropW(hwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
     tools3000::core::WinUtils::allowWindowCapture(hwnd);
+    createSourceEdit(hwnd);
     m_hwnd.store(hwnd, std::memory_order_release);
+}
+
+void QuickTranslatePopupWindow::createSourceEdit(HWND parent) {
+    if (!parent || !IsWindow(parent)) return;
+    if (m_sourceEditHwnd && IsWindow(m_sourceEditHwnd)) return;
+
+    HWND edit = CreateWindowExW(
+        0,
+        L"EDIT",
+        L"",
+        WS_CHILD | WS_VISIBLE | ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+        0, 0, 100, 24,
+        parent,
+        reinterpret_cast<HMENU>(static_cast<UINT_PTR>(kControlIdSourceEdit)),
+        m_hInstance ? m_hInstance : GetModuleHandleW(nullptr),
+        nullptr);
+    if (!edit) {
+        LOG_WARN("QuickTranslatePopupWindow: failed to create source EDIT control");
+        return;
+    }
+    SetWindowLongPtrW(edit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    SetWindowSubclass(edit, editSubclassProc, kEditSubclassId, reinterpret_cast<DWORD_PTR>(this));
+    SendMessageW(edit, EM_SETLIMITTEXT, static_cast<WPARAM>(2000), 0);
+    SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(0, 0));
+    m_sourceEditHwnd = edit;
+    ensureSourceEditStyling();
+}
+
+void QuickTranslatePopupWindow::ensureSourceEditStyling() {
+    if (!m_sourceEditHwnd || !IsWindow(m_sourceEditHwnd)) return;
+
+    const auto palette = PopupPalette::current();
+    auto toColorRef = [](const D2D1_COLOR_F& c) -> COLORREF {
+        const BYTE r = static_cast<BYTE>(std::clamp(c.r, 0.0f, 1.0f) * 255.0f + 0.5f);
+        const BYTE g = static_cast<BYTE>(std::clamp(c.g, 0.0f, 1.0f) * 255.0f + 0.5f);
+        const BYTE b = static_cast<BYTE>(std::clamp(c.b, 0.0f, 1.0f) * 255.0f + 0.5f);
+        return RGB(r, g, b);
+    };
+    const COLORREF bg = toColorRef(palette.sourceBoxBg);
+    const COLORREF fg = toColorRef(palette.sourceText);
+    const COLORREF muted = toColorRef(palette.mutedText);
+    if (!m_editBgBrush || !m_editBgColorValid || m_editBgColor != bg) {
+        if (m_editBgBrush) DeleteObject(m_editBgBrush);
+        m_editBgBrush = CreateSolidBrush(bg);
+        m_editBgColor = bg;
+        m_editBgColorValid = true;
+    }
+    m_editTextColor = fg;
+    m_editMutedColor = muted;
+
+    const float dpi = (std::max)(0.5f, m_dpiScale);
+    if (!m_editFont || std::abs(m_editFontDpi - dpi) > 0.001f) {
+        const wchar_t* face = m_dwriteFactory
+            ? tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get())
+            : L"Microsoft YaHei UI";
+        const int heightPx = -static_cast<int>(std::lround(12.5f * dpi));
+        HFONT newFont = CreateFontW(
+            heightPx, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+        if (newFont) {
+            HFONT oldFont = m_editFont;
+            m_editFont = newFont;
+            SendMessageW(m_sourceEditHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(m_editFont), TRUE);
+            if (oldFont) DeleteObject(oldFont);
+        }
+        m_editFontDpi = dpi;
+    }
+    InvalidateRect(m_sourceEditHwnd, nullptr, TRUE);
+}
+
+void QuickTranslatePopupWindow::setSourceEditTextProgrammatically(
+    const std::string& textUtf8, bool caretAtEnd) {
+    if (!m_sourceEditHwnd || !IsWindow(m_sourceEditHwnd)) return;
+    const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(textUtf8);
+    // 统一换行为 CRLF，符合 EDIT 控件的多行文本约定
+    std::wstring normalized;
+    normalized.reserve(wide.size() + 8);
+    for (wchar_t ch : wide) {
+        if (ch == L'\r') continue;
+        if (ch == L'\n') normalized.append(L"\r\n");
+        else normalized.push_back(ch);
+    }
+    m_programmaticEditUpdate = true;
+    SetWindowTextW(m_sourceEditHwnd, normalized.c_str());
+    if (caretAtEnd) {
+        const int len = GetWindowTextLengthW(m_sourceEditHwnd);
+        SendMessageW(m_sourceEditHwnd, EM_SETSEL, len, len);
+        SendMessageW(m_sourceEditHwnd, EM_SCROLLCARET, 0, 0);
+    }
+    m_programmaticEditUpdate = false;
+}
+
+std::wstring QuickTranslatePopupWindow::readSourceEditWide() const {
+    if (!m_sourceEditHwnd || !IsWindow(m_sourceEditHwnd)) return {};
+    const int len = GetWindowTextLengthW(m_sourceEditHwnd);
+    if (len <= 0) return {};
+    std::wstring buf(static_cast<size_t>(len) + 1, L'\0');
+    const int copied = GetWindowTextW(m_sourceEditHwnd, buf.data(), len + 1);
+    if (copied <= 0) return {};
+    buf.resize(static_cast<size_t>(copied));
+    return buf;
+}
+
+std::string QuickTranslatePopupWindow::readSourceEditUtf8() const {
+    const std::wstring wide = readSourceEditWide();
+    if (wide.empty()) return {};
+    // 去掉 CONTROL 字符前的纯 CRLF 归一交给 sanitizeAndTrimInput
+    return tools3000::core::WinUtils::wstringToUtf8(wide);
+}
+
+bool QuickTranslatePopupWindow::hasRawSourceInput() const {
+    if (!m_sourceEditHwnd || !IsWindow(m_sourceEditHwnd)) return !m_sourceTextUtf8.empty();
+    return GetWindowTextLengthW(m_sourceEditHwnd) > 0;
+}
+
+void QuickTranslatePopupWindow::invalidateInFlightOnUiThread() {
+    hideProviderTip();
+    m_providerDetailUtf8.clear();
+    // 使所有更早的异步结果失效，并取消后台翻译请求
+    m_activeUiRequestId = m_requestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+    {
+        std::lock_guard lock(m_workerMutex);
+        cancelActiveWorkerLocked();
+    }
+    if (HWND hwnd = m_hwnd.load(std::memory_order_acquire); hwnd && IsWindow(hwnd)) {
+        KillTimer(hwnd, kTimerLoadingAnim);
+    }
+}
+
+void QuickTranslatePopupWindow::focusSourceEdit() {
+    if (!m_sourceEditHwnd || !IsWindow(m_sourceEditHwnd)) return;
+    if (HWND hwnd = m_hwnd.load(std::memory_order_acquire); hwnd && IsWindow(hwnd)) {
+        SetForegroundWindow(hwnd);
+    }
+    SetFocus(m_sourceEditHwnd);
+}
+
+void QuickTranslatePopupWindow::handleSourceEditChanged() {
+    if (m_programmaticEditUpdate) return;
+    if (m_editImeComposing) return;
+    const std::string rawUtf8 = readSourceEditUtf8();
+    const std::string cleaned = sanitizeAndTrimInput(rawUtf8);
+    if (cleaned.empty()) {
+        cancelDebounceTranslation();
+        if (m_state.load(std::memory_order_acquire) == PopupState::Empty && m_sourceTextUtf8.empty()) {
+            rebuildLayoutsAndResize(false);
+            render();
+            return;
+        }
+        invalidateInFlightOnUiThread();
+        m_sourceTextUtf8.clear();
+        m_translatedTextUtf8.clear();
+        m_errorTextUtf8.clear();
+        m_loadingStageTextUtf8.clear();
+        m_detectedSourceLang.clear();
+        m_scrollY = 0.0f;
+        m_state.store(PopupState::Empty, std::memory_order_release);
+        rebuildLayoutsAndResize(false);
+        render();
+        return;
+    }
+    if (cleaned == m_sourceTextUtf8) {
+        // Trailing whitespace can change the control height without changing the request.
+        rebuildLayoutsAndResize(false);
+        render();
+        if (state() == PopupState::Pending) scheduleDebounceTranslation();
+        return;
+    }
+    // 文本已变：立即让旧的翻译请求与结果失效，避免旧结果覆盖当前输入
+    invalidateInFlightOnUiThread();
+    m_manualInput = true;
+    m_fromClipboard = false;
+    m_sourceTextUtf8 = cleaned;
+    // 文本已变，旧译文不再可信
+    m_translatedTextUtf8.clear();
+    m_errorTextUtf8.clear();
+    m_loadingStageTextUtf8.clear();
+    m_copiedFeedbackActive = false;
+    m_state.store(PopupState::Pending, std::memory_order_release);
+    rebuildLayoutsAndResize(false);
+    render();
+    scheduleDebounceTranslation();
+}
+
+void QuickTranslatePopupWindow::scheduleDebounceTranslation() {
+    HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (!hwnd || !IsWindow(hwnd)) return;
+    m_debounceDue = GetTickCount64() + kDebounceMs;
+    SetTimer(hwnd, kTimerDebounce, kDebounceMs, nullptr);
+}
+
+void QuickTranslatePopupWindow::cancelDebounceTranslation() {
+    m_debounceDue = 0;
+    if (HWND hwnd = m_hwnd.load(std::memory_order_acquire)) {
+        KillTimer(hwnd, kTimerDebounce);
+    }
+}
+
+void QuickTranslatePopupWindow::translateSourceEditNow(bool bypassCache) {
+    HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (m_editImeComposing) return;
+    cancelDebounceTranslation();
+    if (!m_sourceEditHwnd || !IsWindow(m_sourceEditHwnd)) return;
+    const std::string editedRaw = readSourceEditUtf8();
+    const std::string cleaned = sanitizeAndTrimInput(editedRaw);
+    if (cleaned.empty()) {
+        invalidateInFlightOnUiThread();
+        m_sourceTextUtf8.clear();
+        m_translatedTextUtf8.clear();
+        m_errorTextUtf8.clear();
+        m_loadingStageTextUtf8.clear();
+        m_detectedSourceLang.clear();
+        m_scrollY = 0.0f;
+        m_state.store(PopupState::Empty, std::memory_order_release);
+        rebuildLayoutsAndResize(false);
+        render();
+        return;
+    }
+
+    m_sourceTextUtf8 = cleaned;
+
+    const uint64_t reqId = m_requestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+    auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+    const std::string traceId = tools3000::core::TraceId::current();
+
+    auto& svc = tools3000::core::translate::TranslationService::instance();
+    const auto settings = svc.loadSettings();
+    const std::string sourcePref = m_sourceLangPref.empty() ? "auto" : m_sourceLangPref;
+    const std::string targetPref = m_targetLangPref.empty() ? "auto" : m_targetLangPref;
+    const bool lockTarget = (targetPref != "auto");
+    const std::string effectiveTarget = lockTarget
+        ? targetPref
+        : tools3000::core::translate::TranslationService::resolveEffectiveTargetLanguage(
+              {cleaned},
+              settings.targetLang,
+              settings.secondaryTargetLang,
+              tools3000::core::UiI18n::getEffectiveLanguageTag());
+    const std::string providerLabel = formatProviderDisplayLabel(settings);
+
+    // 在 UI 线程同步进入 Loading 状态，避免防抖后旧译文/空白闪烁
+    m_activeUiRequestId = reqId;
+    m_translatedTextUtf8.clear();
+    m_errorTextUtf8.clear();
+    m_loadingStageTextUtf8.clear();
+    m_providerLabelUtf8 = providerLabel;
+    hideProviderTip();
+    m_providerDetailUtf8.clear();
+    m_effectiveTargetLang = effectiveTarget.empty() ? "zh-CN" : effectiveTarget;
+    if (sourcePref != "auto") {
+        m_detectedSourceLang = sourcePref;
+    }
+    m_copiedFeedbackActive = false;
+    m_loadingFrame = 0;
+    m_scrollY = 0.0f;
+    m_state.store(PopupState::Loading, std::memory_order_release);
+    rebuildLayoutsAndResize(false);
+    if (hwnd && IsWindow(hwnd)) {
+        SetTimer(hwnd, kTimerLoadingAnim, 50, nullptr);
+    }
+    render();
+
+    std::jthread prevWorker;
+    {
+        std::lock_guard lock(m_workerMutex);
+        cancelActiveWorkerLocked();
+        m_activeCancelFlag = cancelFlag;
+        prevWorker = std::move(m_workerThread);
+        m_workerThread = std::jthread([this, reqId, cleaned, sourcePref, effectiveTarget, lockTarget,
+                                       settings, providerLabel, bypassCache, cancelFlag, traceId]() {
+            tools3000::core::TraceId::setCurrent(traceId);
+            if (cancelFlag->load(std::memory_order_acquire)) return;
+
+            tools3000::core::translate::TranslationBatchRequest req;
+            req.texts = {cleaned};
+            req.sourceLangOverride = sourcePref;
+            req.targetLangOverride = effectiveTarget;
+            req.lockTargetLanguage = lockTarget;
+            req.uiLanguageCode = tools3000::core::UiI18n::getEffectiveLanguageTag();
+            req.bypassCache = bypassCache;
+            req.onStage = [this, reqId, settings](
+                              tools3000::core::translate::TranslationStage stage,
+                              uint32_t current,
+                              uint32_t total,
+                              const std::string& detail) {
+                const bool zhUi = tools3000::core::isUiLanguageChinese();
+                const std::string provName =
+                    tools3000::core::translate::TranslationService::formatProviderShortName(detail, zhUi);
+                std::string msgUtf8;
+                std::string nextProvLabel;
+                if (stage == tools3000::core::translate::TranslationStage::SwitchingFallback) {
+                    msgUtf8 = zhUi
+                        ? ("主通道响应较慢，已自动切换至 " + provName + "...")
+                        : ("Primary route slow, switching to " + provName + "...");
+                    nextProvLabel = formatProviderDisplayLabel(settings, detail);
+                } else if (stage == tools3000::core::translate::TranslationStage::RetryingTransient) {
+                    msgUtf8 = zhUi
+                        ? ("网络波动，正在自动重试 (" + provName + ")...")
+                        : ("Route busy, retrying (" + provName + ")...");
+                } else if (stage == tools3000::core::translate::TranslationStage::BatchProgress && total > 1) {
+                    const uint32_t idx = (std::min)(current + 1u, total);
+                    msgUtf8 = zhUi
+                        ? ("长文本分批翻译中（第 " + std::to_string(idx) + "/" + std::to_string(total) + " 批）...")
+                        : ("Translating batch " + std::to_string(idx) + "/" + std::to_string(total) + "...");
+                } else {
+                    return;
+                }
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [this, reqId, msgUtf8 = std::move(msgUtf8), nextProvLabel = std::move(nextProvLabel)]() {
+                        updateLoadingStageOnUiThread(reqId, msgUtf8, nextProvLabel);
+                    });
+            };
+            const auto res = tools3000::core::translate::TranslationService::instance().translateBatch(
+                req, cancelFlag.get());
+
+            if (cancelFlag->load(std::memory_order_acquire) ||
+                m_shuttingDown.load(std::memory_order_acquire)) {
+                return;
+            }
+            if (res.success && !res.translations.empty() && !res.translations[0].empty()) {
+                const bool zhUi = tools3000::core::isUiLanguageChinese();
+                std::string finalProvider;
+                std::string finalDetail;
+                tools3000::core::translate::TranslationService::formatProviderSummary(
+                    settings, res, zhUi, finalProvider, finalDetail);
+                if (finalProvider.empty()) {
+                    finalProvider = formatProviderDisplayLabel(settings, res.providerUsed);
+                }
+                const std::string finalTarget = res.effectiveTargetLang.empty() ? effectiveTarget : res.effectiveTargetLang;
+                const std::string finalDetected = res.detectedSourceLang;
+                const std::string translated = res.translations[0];
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [this, reqId, translated, finalDetected, finalTarget, finalProvider, finalDetail]() {
+                        presentResultOnUiThread(reqId, translated, finalDetected, finalTarget, finalProvider, finalDetail);
+                    });
+            } else {
+                const std::string errMsg = formatUserFacingError(res);
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [this, reqId, errMsg, providerLabel]() {
+                        presentErrorOnUiThread(reqId, errMsg, providerLabel);
+                    });
+            }
+        });
+    }
+    if (prevWorker.joinable()) {
+        prevWorker.detach();
+    }
+}
+
+void QuickTranslatePopupWindow::clearSourceAndTranslation() {
+    HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (hwnd && IsWindow(hwnd)) {
+        cancelDebounceTranslation();
+        KillTimer(hwnd, kTimerLoadingAnim);
+    }
+    invalidateInFlightOnUiThread();
+    m_sourceTextUtf8.clear();
+    m_translatedTextUtf8.clear();
+    m_errorTextUtf8.clear();
+    m_loadingStageTextUtf8.clear();
+    m_detectedSourceLang.clear();
+    m_copiedFeedbackActive = false;
+    m_manualInput = false;
+    m_fromClipboard = false;
+    m_scrollY = 0.0f;
+    setSourceEditTextProgrammatically({}, false);
+    m_state.store(PopupState::Empty, std::memory_order_release);
+    rebuildLayoutsAndResize(false);
+    render();
+    focusSourceEdit();
+}
+
+LRESULT CALLBACK QuickTranslatePopupWindow::editSubclassProc(
+    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR idSubclass, DWORD_PTR refData) {
+    auto* self = reinterpret_cast<QuickTranslatePopupWindow*>(refData);
+    if (!self || idSubclass != kEditSubclassId) {
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+    switch (msg) {
+        case WM_PAINT: {
+            // 多行 EDIT 不支持 EM_SETCUEBANNER，这里在空文本时自绘占位提示
+            const LRESULT paintResult = DefSubclassProc(hwnd, msg, wParam, lParam);
+            if (GetWindowTextLengthW(hwnd) == 0 && !self->m_editImeComposing) {
+                HDC hdc = GetDC(hwnd);
+                if (hdc) {
+                    RECT rc{};
+                    GetClientRect(hwnd, &rc);
+                    const std::wstring placeholder =
+                        tools3000::core::trW(L"请输入要翻译的内容", L"Enter text to translate");
+                    const int savedBkMode = SetBkMode(hdc, TRANSPARENT);
+                    const COLORREF savedColor = SetTextColor(hdc, self->m_editMutedColor);
+                    HGDIOBJ oldFont = self->m_editFont ? SelectObject(hdc, self->m_editFont) : nullptr;
+                    RECT textRc = rc;
+                    textRc.left += 2;
+                    DrawTextW(hdc, placeholder.c_str(), static_cast<int>(placeholder.size()), &textRc,
+                              DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+                    if (oldFont) SelectObject(hdc, oldFont);
+                    SetTextColor(hdc, savedColor);
+                    SetBkMode(hdc, savedBkMode);
+                    ReleaseDC(hwnd, hdc);
+                }
+            }
+            return paintResult;
+        }
+        case WM_SETFOCUS: {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            break;
+        }
+        case WM_KILLFOCUS: {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            break;
+        }
+        case WM_KEYDOWN: {
+            if (self->m_editImeComposing) break;
+            if (wParam == VK_ESCAPE) {
+                self->hide();
+                return 0;
+            }
+            if (wParam == VK_RETURN) {
+                const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (shift) {
+                    // Shift+Enter：执行 EDIT 默认的换行插入
+                    return DefSubclassProc(hwnd, msg, wParam, lParam);
+                }
+                self->m_swallowReturnChar = true;
+                self->translateSourceEditNow(/*bypassCache=*/true);
+                return 0;
+            }
+            if (wParam == 'A' && ((GetKeyState(VK_CONTROL) & 0x8000) != 0)) {
+                SendMessageW(hwnd, EM_SETSEL, 0, -1);
+                return 0;
+            }
+            if (wParam == 'C' && ((GetKeyState(VK_CONTROL) & 0x8000) != 0)) {
+                DWORD selStart = 0, selEnd = 0;
+                SendMessageW(hwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&selStart), reinterpret_cast<LPARAM>(&selEnd));
+                if (selStart == selEnd) {
+                    self->copyTranslationToClipboard();
+                    return 0;
+                }
+                return DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            break;
+        }
+        case WM_KEYUP: {
+            if (wParam == VK_RETURN) {
+                self->m_swallowReturnChar = false;
+            }
+            break;
+        }
+        case WM_MOUSEWHEEL: {
+            const short delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            const int lines = -static_cast<int>(delta / WHEEL_DELTA) * 3;
+            if (lines != 0) {
+                SendMessageW(hwnd, EM_LINESCROLL, 0, lines);
+                return 0;
+            }
+            break;
+        }
+        case WM_CHAR: {
+            if (wParam == '\r' && self->m_swallowReturnChar) {
+                self->m_swallowReturnChar = false;
+                return 0;
+            }
+            break;
+        }
+        case WM_IME_STARTCOMPOSITION: {
+            self->cancelDebounceTranslation();
+            self->m_editImeComposing = true;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_IME_ENDCOMPOSITION: {
+            const LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
+            self->m_editImeComposing = false;
+            self->handleSourceEditChanged();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return r;
+        }
+        case WM_NCDESTROY: {
+            RemoveWindowSubclass(hwnd, editSubclassProc, kEditSubclassId);
+            break;
+        }
+        default:
+            break;
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
 bool QuickTranslatePopupWindow::createDeviceResources() {
@@ -971,22 +1490,26 @@ void QuickTranslatePopupWindow::rebuildLayoutsAndResize(bool repositionAtAnchor)
     if (!m_bodyFormat) {
         rebuildTextFormats();
     }
+    // 每次布局前同步输入框的字体/配色，确保 DPI 与主题变化后视觉一致
+    ensureSourceEditStyling();
 
     const float contentWidth = kCardWidthDip - kOuterPadDip * 2.0f;
 
-    // 1. 原文预览布局（最多 2 行 ~38 DIP 高）
-    const std::wstring srcWide = tools3000::core::WinUtils::utf8ToWstring(m_sourceTextUtf8);
-    m_sourceLayout.Reset();
-    float srcHeight = 20.0f;
+    // 1. 原文输入框高度自适应：默认 1 行，最多 5 行，超出由 EDIT 内部滚动
+    const std::wstring srcWide = readSourceEditWide();
+    float srcHeight = kSourceMinHeightDip;
     if (m_sourceFormat) {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> measureLayout;
         if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
                 srcWide.c_str(), static_cast<UINT32>(srcWide.size()),
-                m_sourceFormat.Get(), contentWidth - 18.0f, 38.0f,
-                m_sourceLayout.GetAddressOf())) &&
-            m_sourceLayout) {
+                m_sourceFormat.Get(),
+                (std::max)(40.0f, contentWidth - 9.0f - 8.0f - kSourceClearAreaDip), 4000.0f,
+                measureLayout.GetAddressOf())) &&
+            measureLayout) {
             DWRITE_TEXT_METRICS tm{};
-            if (SUCCEEDED(m_sourceLayout->GetMetrics(&tm))) {
-                srcHeight = std::clamp(tm.height, 18.0f, 38.0f);
+            if (SUCCEEDED(measureLayout->GetMetrics(&tm))) {
+                srcHeight = std::clamp(tm.height + 4.0f, kSourceMinHeightDip,
+                                       kSourceLineHeightDip * static_cast<float>(kMaxSourceLines));
             }
         }
     }
@@ -1006,6 +1529,14 @@ void QuickTranslatePopupWindow::rebuildLayoutsAndResize(bool repositionAtAnchor)
         }
     } else if (st == PopupState::Error) {
         bodyWide = tools3000::core::WinUtils::utf8ToWstring(m_errorTextUtf8);
+    } else if (st == PopupState::Empty) {
+        bodyWide = zh
+            ? std::wstring(L"在输入框中输入文字，停止输入后自动翻译")
+            : std::wstring(L"Type in the box above to translate automatically");
+    } else if (st == PopupState::Pending) {
+        bodyWide = zh
+            ? std::wstring(L"等待输入完成，即将自动翻译...")
+            : std::wstring(L"Waiting for typing to finish...");
     } else {
         bodyWide = tools3000::core::WinUtils::utf8ToWstring(m_translatedTextUtf8);
     }
@@ -1031,6 +1562,17 @@ void QuickTranslatePopupWindow::rebuildLayoutsAndResize(bool repositionAtAnchor)
     const float bodyViewportH = (std::max)(44.0f, desiredHeightDip - fixedChromeHeight);
 
     const float bodyTopDip = kHeaderHeightDip + kSectionGapDip + sourceBoxHeight + kSectionGapDip;
+    m_sourceCardRect = D2D1::RectF(
+        kOuterPadDip, kHeaderHeightDip + kSectionGapDip,
+        kCardWidthDip - kOuterPadDip, bodyTopDip - kSectionGapDip);
+    {
+        const float clearSize = 18.0f;
+        const float clearCx = m_sourceCardRect.right - 10.0f - clearSize * 0.5f;
+        const float clearCy = m_sourceCardRect.top + 9.0f + clearSize * 0.5f;
+        m_clearSourceBtnRect = D2D1::RectF(
+            clearCx - clearSize * 0.5f, clearCy - clearSize * 0.5f,
+            clearCx + clearSize * 0.5f, clearCy + clearSize * 0.5f);
+    }
     m_bodyViewportRect = D2D1::RectF(
         kOuterPadDip, bodyTopDip,
         kCardWidthDip - kOuterPadDip, bodyTopDip + bodyViewportH);
@@ -1118,6 +1660,20 @@ void QuickTranslatePopupWindow::rebuildLayoutsAndResize(bool repositionAtAnchor)
     tools3000::core::WinUtils::applyUniversalRoundedCorners(
         hwnd, physW, physH, static_cast<int>(std::lround(kCornerRadiusDip * m_dpiScale)));
 
+    // 5. 将原生 EDIT 子控件贴合到原文卡片内部
+    if (m_sourceEditHwnd && IsWindow(m_sourceEditHwnd)) {
+        const float editLeftDip = m_sourceCardRect.left + 9.0f;
+        const float editTopDip = m_sourceCardRect.top + 7.0f;
+        const float editRightDip = m_sourceCardRect.right - 8.0f - kSourceClearAreaDip;
+        const float editWidthDip = (std::max)(40.0f, editRightDip - editLeftDip);
+        const float editHeightDip = (std::max)(kSourceMinHeightDip, srcHeight);
+        const int ex = static_cast<int>(std::lround(editLeftDip * m_dpiScale));
+        const int ey = static_cast<int>(std::lround(editTopDip * m_dpiScale));
+        const int ew = (std::max)(1, static_cast<int>(std::lround(editWidthDip * m_dpiScale)));
+        const int eh = (std::max)(1, static_cast<int>(std::lround(editHeightDip * m_dpiScale)));
+        SetWindowPos(m_sourceEditHwnd, HWND_TOP, ex, ey, ew, eh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+
     if (m_renderTarget) {
         m_renderTarget->SetDpi(96.0f * m_dpiScale, 96.0f * m_dpiScale);
         m_renderTarget->Resize(D2D1::SizeU(
@@ -1134,7 +1690,8 @@ void QuickTranslatePopupWindow::presentLoadingOnUiThread(
     const std::string& sourcePref,
     const std::string& targetPref,
     const std::string& effectiveTarget,
-    POINT anchorPt) {
+    POINT anchorPt,
+    bool preserveManualEdit) {
     if (m_shuttingDown.load(std::memory_order_acquire)) return;
     if (requestId < m_activeUiRequestId) return;
 
@@ -1142,22 +1699,37 @@ void QuickTranslatePopupWindow::presentLoadingOnUiThread(
     HWND hwnd = m_hwnd.load(std::memory_order_acquire);
     if (!hwnd || !IsWindow(hwnd)) return;
 
+    cancelDebounceTranslation();
     const bool wasVisible = (IsWindowVisible(hwnd) != FALSE);
     m_activeUiRequestId = requestId;
     m_sourceTextUtf8 = sourceText;
+    // 用户正在编辑时（编辑后重新翻译/切换语种/重试），不要把原文输入框覆写回旧值
+    if (!preserveManualEdit && m_sourceEditHwnd && IsWindow(m_sourceEditHwnd)) {
+        setSourceEditTextProgrammatically(sourceText, false);
+    }
+    if (!preserveManualEdit) {
+        m_manualInput = false;
+        m_pinned = false;
+        m_programmaticEditUpdate = false;
+        m_editImeComposing = false;
+        m_swallowReturnChar = false;
+    }
     m_translatedTextUtf8.clear();
     m_loadingStageTextUtf8.clear();
     m_errorTextUtf8.clear();
     m_providerLabelUtf8 = providerLabel;
+    hideProviderTip();
     m_providerDetailUtf8.clear();
-    m_sourceLangPref = sourcePref.empty() ? "auto" : sourcePref;
+    if (!preserveManualEdit) {
+        m_sourceLangPref = sourcePref.empty() ? "auto" : sourcePref;
+    }
     m_targetLangPref = targetPref.empty() ? "auto" : targetPref;
     if (!effectiveTarget.empty() && effectiveTarget != m_effectiveTargetLang && !m_effectiveTargetLang.empty()) {
         m_lastDistinctTarget = m_effectiveTargetLang;
     }
     m_effectiveTargetLang = effectiveTarget.empty() ? "zh-CN" : effectiveTarget;
     m_detectedSourceLang = (m_sourceLangPref != "auto") ? m_sourceLangPref : std::string();
-    m_fromClipboard = fromClipboard;
+    m_fromClipboard = fromClipboard && !preserveManualEdit;
     m_copiedFeedbackActive = false;
     m_loadingFrame = 0;
     m_scrollY = 0.0f;
@@ -1171,6 +1743,64 @@ void QuickTranslatePopupWindow::presentLoadingOnUiThread(
     SetForegroundWindow(hwnd);
     SetTimer(hwnd, kTimerLoadingAnim, 50, nullptr);
     render();
+}
+
+void QuickTranslatePopupWindow::presentEmptyOnUiThread(uint64_t requestId, POINT anchorPt) {
+    if (m_shuttingDown.load(std::memory_order_acquire)) return;
+    if (requestId < m_activeUiRequestId) return;
+
+    ensureWindowCreated();
+    HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (!hwnd || !IsWindow(hwnd)) return;
+
+    cancelDebounceTranslation();
+    const bool wasVisible = (IsWindowVisible(hwnd) != FALSE);
+    m_activeUiRequestId = requestId;
+    m_sourceTextUtf8.clear();
+    m_translatedTextUtf8.clear();
+    m_loadingStageTextUtf8.clear();
+    m_errorTextUtf8.clear();
+    m_detectedSourceLang.clear();
+    std::string cfgSource = "auto";
+    std::string cfgTarget = "auto";
+    loadQuickLanguagePrefs(cfgSource, cfgTarget);
+    m_sourceLangPref = cfgSource;
+    m_targetLangPref = cfgTarget;
+    const auto& svc = tools3000::core::translate::TranslationService::instance();
+    const auto settings = svc.loadSettings();
+    const bool lockTarget = (m_targetLangPref != "auto");
+    m_effectiveTargetLang = lockTarget
+        ? m_targetLangPref
+        : tools3000::core::translate::TranslationService::resolveEffectiveTargetLanguage(
+              {std::string()},
+              settings.targetLang,
+              settings.secondaryTargetLang,
+              tools3000::core::UiI18n::getEffectiveLanguageTag());
+    if (m_effectiveTargetLang.empty() || m_effectiveTargetLang == "auto") {
+        m_effectiveTargetLang = "zh-CN";
+    }
+    m_providerLabelUtf8 = formatProviderDisplayLabel(settings);
+    hideProviderTip();
+    m_providerDetailUtf8.clear();
+    m_manualInput = false;
+    m_pinned = false;
+    m_fromClipboard = false;
+    m_copiedFeedbackActive = false;
+    m_programmaticEditUpdate = false;
+    m_editImeComposing = false;
+    m_swallowReturnChar = false;
+    m_loadingFrame = 0;
+    m_scrollY = 0.0f;
+    m_anchorPt = anchorPt;
+    setSourceEditTextProgrammatically({}, false);
+    m_state.store(PopupState::Empty, std::memory_order_release);
+
+    const bool shouldReposition = !wasVisible;
+    rebuildTextFormats();
+    rebuildLayoutsAndResize(shouldReposition);
+    SetForegroundWindow(hwnd);
+    render();
+    focusSourceEdit();
 }
 
 void QuickTranslatePopupWindow::updateLoadingStageOnUiThread(
@@ -1237,6 +1867,7 @@ void QuickTranslatePopupWindow::presentErrorOnUiThread(
     KillTimer(hwnd, kTimerLoadingAnim);
     m_errorTextUtf8 = errorMessage;
     m_providerLabelUtf8 = providerLabel;
+    hideProviderTip();
     m_providerDetailUtf8.clear();
     m_scrollY = 0.0f;
     m_state.store(PopupState::Error, std::memory_order_release);
@@ -1263,15 +1894,20 @@ void QuickTranslatePopupWindow::hide() {
     m_pinned = false;
     m_menuOpen = false;
     m_copiedFeedbackActive = false;
+    m_manualInput = false;
+    m_programmaticEditUpdate = false;
+    m_editImeComposing = false;
+    m_swallowReturnChar = false;
     m_hoveredButton = HitButton::None;
+    hideProviderTip();
     m_providerDetailUtf8.clear();
     if (HWND hwnd = m_hwnd.load(std::memory_order_acquire); hwnd && IsWindow(hwnd)) {
         KillTimer(hwnd, kTimerLoadingAnim);
         KillTimer(hwnd, kTimerCopyReset);
+        cancelDebounceTranslation();
         ShowWindow(hwnd, SW_HIDE);
     }
     discardDeviceResources();
-    m_sourceLayout.Reset();
     m_bodyLayout.Reset();
 }
 
@@ -1288,11 +1924,16 @@ QuickTranslatePopupWindow::HitButton QuickTranslatePopupWindow::hitTestButton(PO
     if (pointInD2DRect(m_targetLangRect, x, y)) return HitButton::TargetLang;
     if (pointInD2DRect(m_closeBtnRect, x, y)) return HitButton::Close;
     if (pointInD2DRect(m_pinBtnRect, x, y)) return HitButton::Pin;
+    if (hasRawSourceInput() && pointInD2DRect(m_clearSourceBtnRect, x, y)) {
+        return HitButton::ClearSource;
+    }
     if (m_state.load(std::memory_order_acquire) == PopupState::Ready && pointInD2DRect(m_copyBtnRect, x, y)) {
         return HitButton::Copy;
     }
     if ((m_state.load(std::memory_order_acquire) == PopupState::Ready ||
-         m_state.load(std::memory_order_acquire) == PopupState::Error) &&
+         m_state.load(std::memory_order_acquire) == PopupState::Error ||
+         m_state.load(std::memory_order_acquire) == PopupState::Empty ||
+         m_state.load(std::memory_order_acquire) == PopupState::Pending) &&
         pointInD2DRect(m_retryBtnRect, x, y)) {
         return HitButton::Retry;
     }
@@ -1321,6 +1962,10 @@ void QuickTranslatePopupWindow::copyTranslationToClipboard() {
 }
 
 void QuickTranslatePopupWindow::triggerRetry() {
+    if (m_sourceEditHwnd && IsWindow(m_sourceEditHwnd)) {
+        translateSourceEditNow(/*bypassCache=*/true);
+        return;
+    }
     if (m_sourceTextUtf8.empty()) return;
     translateTextAsync(
         m_sourceTextUtf8, m_fromClipboard, m_anchorPt,
@@ -1331,30 +1976,52 @@ void QuickTranslatePopupWindow::applyLanguageSelection(
     const std::string& nextSourcePref,
     const std::string& nextTargetPref,
     bool swapTextWithResult) {
-    if (m_sourceTextUtf8.empty()) return;
-
     const std::string safeSrc = nextSourcePref.empty() ? "auto" : nextSourcePref;
     const std::string safeDst = nextTargetPref.empty() ? "auto" : nextTargetPref;
+    cancelDebounceTranslation();
     saveQuickLanguagePrefs(safeSrc, safeDst);
 
     std::string textToTranslate = m_sourceTextUtf8;
+    if (m_sourceEditHwnd && IsWindow(m_sourceEditHwnd)) {
+        textToTranslate = sanitizeAndTrimInput(readSourceEditUtf8());
+    }
+    if (textToTranslate.empty()) {
+        m_sourceLangPref = safeSrc;
+        m_targetLangPref = safeDst;
+        if (safeDst != "auto") {
+            m_effectiveTargetLang = safeDst;
+        }
+        rebuildLayoutsAndResize(false);
+        render();
+        return;
+    }
     if (swapTextWithResult &&
         m_state.load(std::memory_order_acquire) == PopupState::Ready &&
         !m_translatedTextUtf8.empty() &&
-        m_translatedTextUtf8 != m_sourceTextUtf8) {
+        m_translatedTextUtf8 != textToTranslate) {
         textToTranslate = m_translatedTextUtf8;
+        if (m_sourceEditHwnd && IsWindow(m_sourceEditHwnd)) {
+            setSourceEditTextProgrammatically(textToTranslate, false);
+        }
     }
 
     LOG_INFO("QuickTranslate language updated: src={} -> {}, dst={} -> {}, swapText={}",
              m_sourceLangPref, safeSrc, m_targetLangPref, safeDst, swapTextWithResult);
 
+    m_sourceLangPref = safeSrc;
+    m_targetLangPref = safeDst;
     translateTextAsync(
         textToTranslate, m_fromClipboard, m_anchorPt,
-        /*bypassCache=*/false, safeDst, safeSrc);
+        /*bypassCache=*/false, safeDst, safeSrc,
+        /*preserveManualEdit=*/true);
 }
 
 void QuickTranslatePopupWindow::swapLanguages() {
-    if (m_sourceTextUtf8.empty()) return;
+    std::string currentSource = m_sourceTextUtf8;
+    if (m_sourceEditHwnd && IsWindow(m_sourceEditHwnd)) {
+        currentSource = sanitizeAndTrimInput(readSourceEditUtf8());
+    }
+    if (currentSource.empty()) return;
     const auto settings = tools3000::core::translate::TranslationService::instance().loadSettings();
     const bool explicitSourceBefore = (m_sourceLangPref != "auto");
     const LanguagePair next = computeSwappedLanguagePair(
@@ -1487,6 +2154,73 @@ void QuickTranslatePopupWindow::showTargetLanguageMenu() {
     }
 }
 
+void QuickTranslatePopupWindow::hideProviderTip() {
+    if (!m_providerTip) return;
+    HWND tip = m_providerTip;
+    m_providerTip = nullptr;
+    DestroyWindow(tip);
+    m_providerTipText.clear();
+}
+
+void QuickTranslatePopupWindow::showProviderTip() {
+    HWND owner = m_hwnd.load(std::memory_order_acquire);
+    if (!owner || m_providerTip || state() != PopupState::Ready || m_providerDetailUtf8.empty()) return;
+
+    // An owned popup stays above the native EDIT without taking its keyboard focus.
+    RECT card{};
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetWindowRect(owner, &card) ||
+        !GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    const RECT& work = mi.rcWork;
+    const LONG gap = std::lround(6.0f * m_dpiScale);
+    const LONG pad = std::lround(10.0f * m_dpiScale);
+    m_providerTipText = tools3000::core::WinUtils::utf8ToWstring(m_providerDetailUtf8);
+    HDC dc = GetDC(owner);
+    if (!dc) return;
+    HGDIOBJ old = SelectObject(dc, m_editFont);
+    RECT bounds{0, 0, (std::min)(std::lround(400.0f * m_dpiScale), work.right - work.left - 2 * pad), 0};
+    DrawTextW(dc, m_providerTipText.c_str(), -1, &bounds, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, old);
+    ReleaseDC(owner, dc);
+    const LONG width = bounds.right + 2 * pad;
+    const LONG height = bounds.bottom + 2 * gap;
+    const LONG x = std::clamp(card.left + std::lround(m_providerRect.left * m_dpiScale),
+        work.left, (std::max)(work.left, work.right - width));
+    const LONG above = card.top - height - gap;
+    const LONG y = above >= work.top ? above :
+        (std::max)(work.top, (std::min)(card.bottom + gap, work.bottom - height));
+    HWND tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        L"STATIC", m_providerTipText.c_str(), WS_POPUP | SS_NOPREFIX,
+        x, y, width, height, owner, nullptr, m_hInstance, nullptr);
+    if (!tip) return;
+    m_providerTip = tip;
+    const auto paint = [](HWND wnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) -> LRESULT {
+        if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+        if (msg != WM_PAINT) return DefSubclassProc(wnd, msg, wp, lp);
+        auto* self = reinterpret_cast<QuickTranslatePopupWindow*>(data);
+        PAINTSTRUCT ps{};
+        HDC canvas = BeginPaint(wnd, &ps);
+        RECT rc{};
+        GetClientRect(wnd, &rc);
+        FillRect(canvas, &rc, self->m_editBgBrush);
+        FrameRect(canvas, &rc, GetSysColorBrush(COLOR_3DSHADOW));
+        InflateRect(&rc, -std::lround(10.0f * self->m_dpiScale), -std::lround(6.0f * self->m_dpiScale));
+        HGDIOBJ prev = SelectObject(canvas, self->m_editFont);
+        SetBkMode(canvas, TRANSPARENT);
+        SetTextColor(canvas, self->m_editTextColor);
+        DrawTextW(canvas, self->m_providerTipText.c_str(), -1, &rc, DT_WORDBREAK | DT_NOPREFIX);
+        SelectObject(canvas, prev);
+        EndPaint(wnd, &ps);
+        return 0;
+    };
+    if (!SetWindowSubclass(tip, paint, 1, reinterpret_cast<DWORD_PTR>(this))) {
+        hideProviderTip();
+        return;
+    }
+    ShowWindow(tip, SW_SHOWNOACTIVATE);
+    UpdateWindow(tip);
+}
+
 void QuickTranslatePopupWindow::render() {
     HWND hwnd = m_hwnd.load(std::memory_order_acquire);
     if (!hwnd || !IsWindow(hwnd) || m_state.load(std::memory_order_acquire) == PopupState::Hidden) {
@@ -1583,7 +2317,8 @@ void QuickTranslatePopupWindow::render() {
     // 2b. 顶栏中部：低噪微署名引擎短名 + 来源标签（兼拖拽区，悬停提亮并展示完整来源明细）
     const std::wstring sourceTag = m_fromClipboard
         ? tools3000::core::trW(L"剪贴板", L"Clipboard")
-        : tools3000::core::trW(L"划词", L"Selection");
+        : (m_manualInput ? tools3000::core::trW(L"输入", L"Input")
+                         : tools3000::core::trW(L"划词", L"Selection"));
     const std::wstring providerWide = tools3000::core::WinUtils::utf8ToWstring(m_providerLabelUtf8) +
                                       L" · " + sourceTag;
     const D2D1_RECT_F providerRc = D2D1::RectF(
@@ -1640,19 +2375,27 @@ void QuickTranslatePopupWindow::render() {
         D2D1::Point2F(w - kOuterPadDip, kHeaderHeightDip),
         brush.Get(), 1.0f);
 
-    // 3. 原文柔和折叠预览卡片
-    const float sourceBoxTop = kHeaderHeightDip + kSectionGapDip;
-    const float sourceBoxBottom = m_bodyViewportRect.top - kSectionGapDip;
-    const D2D1_RECT_F sourceBoxRc = D2D1::RectF(kOuterPadDip, sourceBoxTop, w - kOuterPadDip, sourceBoxBottom);
+    // 3. 原文可编辑卡片（仅绘制卡片背景与右侧清空按钮，文字由原生 EDIT 子控件承载）
+    const D2D1_RECT_F sourceBoxRc = m_sourceCardRect;
     brush->SetColor(palette.sourceBoxBg);
     m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sourceBoxRc, 8.0f, 8.0f), brush.Get());
-    if (m_sourceLayout) {
-        brush->SetColor(palette.sourceText);
-        m_renderTarget->PushAxisAlignedClip(sourceBoxRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        m_renderTarget->DrawTextLayout(
-            D2D1::Point2F(sourceBoxRc.left + 9.0f, sourceBoxRc.top + 7.0f),
-            m_sourceLayout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        m_renderTarget->PopAxisAlignedClip();
+    if (hasRawSourceInput()) {
+        const bool clearHovered = (m_hoveredButton == HitButton::ClearSource);
+        if (clearHovered) {
+            brush->SetColor(palette.btnHoverBg);
+            m_renderTarget->FillEllipse(
+                D2D1::Ellipse(
+                    D2D1::Point2F((m_clearSourceBtnRect.left + m_clearSourceBtnRect.right) * 0.5f,
+                                  (m_clearSourceBtnRect.top + m_clearSourceBtnRect.bottom) * 0.5f),
+                    10.0f, 10.0f),
+                brush.Get());
+        }
+        const float ccx = (m_clearSourceBtnRect.left + m_clearSourceBtnRect.right) * 0.5f;
+        const float ccy = (m_clearSourceBtnRect.top + m_clearSourceBtnRect.bottom) * 0.5f;
+        brush->SetColor(clearHovered ? palette.titleText : palette.mutedText);
+        const float r = 3.6f;
+        m_renderTarget->DrawLine(D2D1::Point2F(ccx - r, ccy - r), D2D1::Point2F(ccx + r, ccy + r), brush.Get(), 1.5f);
+        m_renderTarget->DrawLine(D2D1::Point2F(ccx + r, ccy - r), D2D1::Point2F(ccx - r, ccy + r), brush.Get(), 1.5f);
     }
 
     // 4. 译文 / 加载态 / 错误态主区域（带裁剪滚动、纯矢量加载旋转圆弧与细圆角滚动条）
@@ -1728,8 +2471,8 @@ void QuickTranslatePopupWindow::render() {
 
     if (m_badgeFormat) {
         const std::wstring hint = zh
-            ? L"点语种选互译 · Ctrl+C 复制 · Esc"
-            : L"Pick langs / Swap · Ctrl+C · Esc";
+            ? L"Enter 翻译 · Shift+Enter 换行 · Esc"
+            : L"Enter translate · Shift+Enter newline · Esc";
         m_badgeFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         brush->SetColor(palette.mutedText);
         m_renderTarget->DrawTextW(
@@ -1739,11 +2482,11 @@ void QuickTranslatePopupWindow::render() {
             brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
-    if (st == PopupState::Ready || st == PopupState::Error) {
+    if (st == PopupState::Ready || st == PopupState::Error || st == PopupState::Empty || st == PopupState::Pending) {
         brush->SetColor(m_hoveredButton == HitButton::Retry ? palette.btnHoverBg : palette.btnBg);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_retryBtnRect, 6.0f, 6.0f), brush.Get());
         if (m_btnFormat) {
-            const std::wstring retryLabel = zh ? L"重试" : L"Retry";
+            const std::wstring retryLabel = zh ? L"翻译" : L"Translate";
             brush->SetColor(palette.titleText);
             m_renderTarget->DrawTextW(
                 retryLabel.c_str(), static_cast<UINT32>(retryLabel.size()),
@@ -1762,37 +2505,6 @@ void QuickTranslatePopupWindow::render() {
             m_renderTarget->DrawTextW(
                 copyLabel.c_str(), static_cast<UINT32>(copyLabel.size()),
                 m_btnFormat.Get(), m_copyBtnRect, brush.Get());
-        }
-    }
-
-    // 6. 顶栏微署名悬停浮层明细气泡（仅在光标停留在供应商名时轻浮展示，移开即消）
-    if (m_hoveredButton == HitButton::ProviderBadge && !m_providerDetailUtf8.empty() &&
-        m_dwriteFactory && m_sourceFormat) {
-        const std::wstring detailW = tools3000::core::WinUtils::utf8ToWstring(m_providerDetailUtf8);
-        const float maxTipW = (std::max)(140.0f, w - kOuterPadDip * 2.0f);
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> tipLayout;
-        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                detailW.c_str(), static_cast<UINT32>(detailW.size()),
-                m_sourceFormat.Get(), maxTipW - 18.0f, 96.0f, tipLayout.GetAddressOf())) &&
-            tipLayout) {
-            DWRITE_TEXT_METRICS tm{};
-            if (SUCCEEDED(tipLayout->GetMetrics(&tm))) {
-                const float tipW = std::clamp(std::ceil(tm.widthIncludingTrailingWhitespace) + 20.0f, 110.0f, maxTipW);
-                const float tipH = std::clamp(std::ceil(tm.height) + 12.0f, 26.0f, 84.0f);
-                const float tipX = std::clamp(m_providerRect.left, kOuterPadDip, (std::max)(kOuterPadDip, w - kOuterPadDip - tipW));
-                const float tipY = kHeaderHeightDip + 4.0f;
-                const D2D1_RECT_F tipRc = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
-                brush->SetColor(palette.bg);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(tipRc, 7.0f, 7.0f), brush.Get());
-                brush->SetColor(palette.pillBg);
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(tipRc, 7.0f, 7.0f), brush.Get());
-                brush->SetColor(palette.border);
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(tipRc, 7.0f, 7.0f), brush.Get(), 1.0f);
-                brush->SetColor(palette.titleText);
-                m_renderTarget->DrawTextLayout(
-                    D2D1::Point2F(tipRc.left + 9.0f, tipRc.top + 6.0f),
-                    tipLayout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
         }
     }
 
@@ -1844,6 +2556,39 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
                 render();
                 return 0;
             }
+            if (wParam == kTimerDebounce) {
+                // KillTimer cannot remove WM_TIMER messages already queued.
+                if (!m_debounceDue || m_editImeComposing || state() != PopupState::Pending) {
+                    cancelDebounceTranslation();
+                    return 0;
+                }
+                const auto now = GetTickCount64();
+                if (now < m_debounceDue) {
+                    SetTimer(hwnd, kTimerDebounce, static_cast<UINT>(m_debounceDue - now), nullptr);
+                    return 0;
+                }
+                translateSourceEditNow(/*bypassCache=*/false);
+                return 0;
+            }
+            break;
+        }
+        case WM_COMMAND: {
+            const UINT id = LOWORD(wParam);
+            const UINT code = HIWORD(wParam);
+            if (id == kControlIdSourceEdit && code == EN_CHANGE) {
+                handleSourceEditChanged();
+                return 0;
+            }
+            break;
+        }
+        case WM_CTLCOLOREDIT: {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            if (hdc && m_editBgBrush) {
+                SetTextColor(hdc, m_editTextColor);
+                SetBkColor(hdc, m_editBgColor);
+                SetBkMode(hdc, OPAQUE);
+                return reinterpret_cast<LRESULT>(m_editBgBrush);
+            }
             break;
         }
         case WM_ACTIVATE: {
@@ -1880,12 +2625,15 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             const HitButton next = hitTestButton(pt);
             if (next != m_hoveredButton) {
+                if (next == HitButton::ProviderBadge) showProviderTip();
+                else hideProviderTip();
                 m_hoveredButton = next;
                 render();
             }
             return 0;
         }
         case WM_MOUSELEAVE: {
+            hideProviderTip();
             m_trackingMouseLeave = false;
             if (m_hoveredButton != HitButton::None) {
                 m_hoveredButton = HitButton::None;
@@ -1894,6 +2642,7 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
             return 0;
         }
         case WM_ENTERSIZEMOVE: {
+            hideProviderTip();
             if (m_draggingWindowMove) {
                 SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(true, m_dpiScale));
             }
@@ -1967,6 +2716,10 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
                 triggerRetry();
                 return 0;
             }
+            if (btn == HitButton::ClearSource) {
+                clearSourceAndTranslation();
+                return 0;
+            }
             const float xDip = static_cast<float>(pt.x) / (std::max)(0.5f, m_dpiScale);
             const float yDip = static_cast<float>(pt.y) / (std::max)(0.5f, m_dpiScale);
             if (pointInD2DRect(m_headerDragRect, xDip, yDip)) {
@@ -1980,6 +2733,7 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
             return 0;
         }
         case WM_DPICHANGED: {
+            hideProviderTip();
             const UINT newDpi = HIWORD(wParam);
             if (newDpi >= 96) {
                 m_dpiScale = static_cast<float>(newDpi) / 96.0f;
