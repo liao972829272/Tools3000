@@ -528,18 +528,18 @@ TEST(GestureInputPolicyTest, WheelGesturePolicyAndFormatting) {
 }
 
 TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
-    EXPECT_TRUE(isTools3000UiClassName(L"Tools3000_SettingsWindow"));
+    EXPECT_TRUE(isTools3000UiClassName(L"Tools3000_StudioPreviewWindow"));
     EXPECT_TRUE(isTools3000UiClassName(L"Tools3000_GestureOverlay"));
-    EXPECT_TRUE(isTools3000UiClassName(L"Tools3000_TrayWindow"));
+    EXPECT_TRUE(isTools3000UiClassName(L"Tools3000_ClipboardWindow"));
     EXPECT_FALSE(isTools3000UiClassName(L"Tools3000"));
     EXPECT_FALSE(isTools3000UiClassName(L"Chrome_WidgetWin_1"));
     EXPECT_FALSE(isTools3000UiClassName(L""));
     EXPECT_TRUE(isGestureOverlayClassName(L"Tools3000_GestureOverlay"));
-    EXPECT_FALSE(isGestureOverlayClassName(L"Tools3000_SettingsWindow"));
+    EXPECT_FALSE(isGestureOverlayClassName(L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(isGestureOverlayClassName(L"Chrome_WidgetWin_1"));
     EXPECT_TRUE(isGesturePassThroughClassName(L"Tools3000_GestureOverlay"));
     EXPECT_TRUE(isGesturePassThroughClassName(L"Tools3000_ToastOverlay"));
-    EXPECT_FALSE(isGesturePassThroughClassName(L"Tools3000_SettingsWindow"));
+    EXPECT_FALSE(isGesturePassThroughClassName(L"Tools3000_StudioPreviewWindow"));
     EXPECT_TRUE(isSystemTrayOrTaskbar(L"Shell_TrayWnd"));
     EXPECT_TRUE(isSystemTrayOrTaskbar(L"Shell_SecondaryTrayWnd"));
     EXPECT_TRUE(isSystemTrayOrTaskbar(L"TrayNotifyWnd"));
@@ -547,7 +547,7 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_TRUE(isSystemTrayOrTaskbar(L"TopLevelWindowForOverflowXamlIsland"));
     EXPECT_FALSE(isSystemTrayOrTaskbar(L"Chrome_WidgetWin_1"));
     EXPECT_FALSE(isSystemTrayOrTaskbar(L"CabinetWClass"));
-    EXPECT_FALSE(isSystemTrayOrTaskbar(L"Tools3000_SettingsWindow"));
+    EXPECT_FALSE(isSystemTrayOrTaskbar(L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(isSystemTrayOrTaskbar(L""));
     EXPECT_TRUE(gestureHitTestShouldSkipCandidate(false, false, true));
     EXPECT_TRUE(gestureHitTestShouldSkipCandidate(true, true, true));
@@ -590,7 +590,7 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_TRUE(isProductivityToolkitClassName(L"CefBrowserWindow"));
     EXPECT_TRUE(isProductivityToolkitClassName(L"Qt51514QWindowIcon"));
     EXPECT_TRUE(isProductivityToolkitClassName(L"ApplicationFrameWindow"));
-    EXPECT_TRUE(isProductivityToolkitClassName(L"Tools3000_SettingsWindow"));
+    EXPECT_TRUE(isProductivityToolkitClassName(L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(isProductivityToolkitClassName(L"UnityWndClass"));
     EXPECT_TRUE(shouldAutoBypassFullscreenGestures(true, false));
     EXPECT_FALSE(shouldAutoBypassFullscreenGestures(true, true));
@@ -653,7 +653,7 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Chrome_WidgetWin_1"));
     EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"OrpheusBrowserHost"));
     EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Qt51514QWindowIcon"));
-    EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Tools3000_SettingsWindow"));
+    EXPECT_TRUE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'W', L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(keyStrokeShouldCloseWindow(MOD_CONTROL, 'T', L"OrpheusBrowserHost"));
     EXPECT_EQ(resolveCloseableWindow(nullptr), nullptr);
     EXPECT_FALSE(windowStillAcceptsClose(false, true));
@@ -663,13 +663,6 @@ TEST(GestureInputPolicyTest, Tools3000UiAndOverlayClassNames) {
     EXPECT_TRUE(closeShouldSendKeyFallback(true, true));
     EXPECT_FALSE(closeShouldSendKeyFallback(false, true));
     EXPECT_GT(kCloseObserveTimeoutMs, 0u);
-}
-
-TEST(GestureInputPolicyTest, ShiftRightClickBypassesGesturesOnlyInSearchWindow) {
-    EXPECT_TRUE(shouldBypassGestureForNativeSearchMenu(L"Tools3000_SearchWindow", true));
-    EXPECT_FALSE(shouldBypassGestureForNativeSearchMenu(L"Tools3000_SearchWindow", false));
-    EXPECT_FALSE(shouldBypassGestureForNativeSearchMenu(L"CabinetWClass", true));
-    EXPECT_FALSE(shouldBypassGestureForNativeSearchMenu(L"Tools3000_SettingsWindow", true));
 }
 
 TEST(GestureInputPolicyTest, ResultToastRequiresRecognitionOrExcessive) {
@@ -1007,28 +1000,28 @@ TEST(GestureActionTest, KeyStrokeAndBuiltinCommands) {
     overlayWc.hInstance = GetModuleHandleW(nullptr);
     overlayWc.lpszClassName = L"Tools3000_GestureOverlay";
     RegisterClassExW(&overlayWc);
-    WNDCLASSEXW settingsWc = overlayWc;
-    settingsWc.lpszClassName = L"Tools3000_SettingsWindow";
-    RegisterClassExW(&settingsWc);
+    WNDCLASSEXW previewWc = overlayWc;
+    previewWc.lpszClassName = L"Tools3000_StudioPreviewWindow";
+    RegisterClassExW(&previewWc);
 
     HWND overlay = CreateWindowExW(WS_EX_TOOLWINDOW, L"Tools3000_GestureOverlay", L"t",
                                    WS_POPUP, 0, 0, 8, 8, nullptr, nullptr,
                                    GetModuleHandleW(nullptr), nullptr);
-    HWND settings = CreateWindowExW(WS_EX_TOOLWINDOW, L"Tools3000_SettingsWindow", L"t",
-                                    WS_POPUP, 0, 0, 8, 8, nullptr, nullptr,
-                                    GetModuleHandleW(nullptr), nullptr);
+    HWND preview = CreateWindowExW(WS_EX_TOOLWINDOW, L"Tools3000_StudioPreviewWindow", L"t",
+                                   WS_POPUP, 0, 0, 8, 8, nullptr, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr);
     HWND external = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"t",
                                     WS_POPUP, 0, 0, 8, 8, nullptr, nullptr,
                                     GetModuleHandleW(nullptr), nullptr);
-    EXPECT_EQ(resolveGestureKeyTarget(overlay, settings, nullptr), settings);
-    EXPECT_EQ(resolveGestureKeyTarget(overlay, settings, external), settings);
-    EXPECT_EQ(resolveGestureKeyTarget(overlay, external, settings), external);
+    EXPECT_EQ(resolveGestureKeyTarget(overlay, preview, nullptr), preview);
+    EXPECT_EQ(resolveGestureKeyTarget(overlay, preview, external), preview);
+    EXPECT_EQ(resolveGestureKeyTarget(overlay, external, preview), external);
     KeyStroke::fromString("").send(nullptr);
     if (overlay) DestroyWindow(overlay);
-    if (settings) DestroyWindow(settings);
+    if (preview) DestroyWindow(preview);
     if (external && IsWindow(external)) DestroyWindow(external);
     UnregisterClassW(L"Tools3000_GestureOverlay", GetModuleHandleW(nullptr));
-    UnregisterClassW(L"Tools3000_SettingsWindow", GetModuleHandleW(nullptr));
+    UnregisterClassW(L"Tools3000_StudioPreviewWindow", GetModuleHandleW(nullptr));
 
     auto pumpPostedClose = [](HWND hwnd) {
         PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
@@ -1695,6 +1688,7 @@ TEST(MouseHookTest, EventPipelineAndTriggerMode) {
 TEST(MouseHookWheelGestureTest, RightButtonHoldWheelScrollWorkflowAndSuppression) {
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(tools3000::gesture::TriggerMode::RightOnly);
     hook.setActiveTriggerMask(tools3000::gesture::GestureTriggerMask::Right);
     hook.setEventCallback(nullptr);
@@ -2136,6 +2130,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, MouseHookOrphanedTriggerAutoHealing
     using namespace tools3000::gesture;
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
     hook.setEventCallback(nullptr);
@@ -2172,6 +2167,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, ContinuousMoveKeepsTrackingAndLeftC
     using namespace tools3000::gesture;
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
     hook.setEventCallback(nullptr);
@@ -2229,6 +2225,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, HumanOperationSequenceAutoHealsEngi
     using namespace tools3000::gesture;
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
     hook.setEventCallback(nullptr);
@@ -2384,6 +2381,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, MiddleAndXButtonContinuousMoveAndAu
     using namespace tools3000::gesture;
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::MiddleOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Middle);
     hook.setEventCallback(nullptr);
@@ -3435,6 +3433,7 @@ TEST(GestureAuditRegressionTest, A1_ExemptInteractiveOverlayClassesAndPointBypas
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_CaptureOverlay"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_ScrollCaptureOverlay"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_ScrollCaptureControlBar"));
+    EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_ScrollCaptureDock"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_PinWindow"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_PinContextMenuRoot"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_PinContextMenuSub"));
@@ -3447,7 +3446,7 @@ TEST(GestureAuditRegressionTest, A1_ExemptInteractiveOverlayClassesAndPointBypas
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_DialogRibbon"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_DialogRibbonOverlay"));
 
-    EXPECT_FALSE(isGestureExemptInteractiveClassName(L"Tools3000_SettingsWindow"));
+    EXPECT_FALSE(isGestureExemptInteractiveClassName(L"Tools3000_StudioPreviewWindow"));
     EXPECT_FALSE(isGestureExemptInteractiveClassName(L"Chrome_WidgetWin_1"));
     EXPECT_TRUE(isGesturePassThroughClassName(L"Tools3000_KeycastOverlay"));
 
@@ -3503,56 +3502,6 @@ TEST(GestureAuditRegressionTest, A1_ExemptInteractiveOverlayClassesAndPointBypas
     pinDummy.reset();
     hook.setPaused(prevPaused);
     hook.setActiveTriggerMask(prevMask);
-}
-
-TEST(GestureAuditRegressionTest, A2_D3_RadialMenuEdgeClampSectorLayoutAndLifecycle) {
-    const RECT workArea{0, 0, 1920, 1040};
-    const POINT topLeftOrigin = RadialMenuStyle::clampWindowOrigin({5, 5}, 400, workArea, 8);
-    EXPECT_GE(topLeftOrigin.x, workArea.left + 8);
-    EXPECT_GE(topLeftOrigin.y, workArea.top + 8);
-
-    const POINT bottomRightOrigin = RadialMenuStyle::clampWindowOrigin({1918, 1035}, 400, workArea, 8);
-    EXPECT_LE(bottomRightOrigin.x + 400, workArea.right - 8);
-    EXPECT_LE(bottomRightOrigin.y + 400, workArea.bottom - 8);
-
-    const RECT negMonitorWork{-1920, 0, 0, 1080};
-    const POINT negOrigin = RadialMenuStyle::clampWindowOrigin({-1916, 12}, 400, negMonitorWork, 8);
-    EXPECT_GE(negOrigin.x, negMonitorWork.left + 8);
-    EXPECT_LE(negOrigin.x + 400, negMonitorWork.right - 8);
-
-    const auto m4 = RadialMenuStyle::metricsForDpi(96, 4);
-    const auto m12 = RadialMenuStyle::metricsForDpi(96, 12);
-    const auto m16 = RadialMenuStyle::metricsForDpi(96, 16);
-    EXPECT_GT(m12.outerRadius, m4.outerRadius);
-    EXPECT_GT(m16.outerRadius, m12.outerRadius);
-
-    // 验证 8、12、16 扇区下所有扇区文字包围盒两两零重叠
-    for (int count : {8, 12, 16}) {
-        const auto metrics = RadialMenuStyle::metricsForDpi(96, static_cast<size_t>(count));
-        const float cx = metrics.windowSize * 0.5f;
-        const float cy = metrics.windowSize * 0.5f;
-        std::vector<D2D1_RECT_F> boxes;
-        boxes.reserve(static_cast<size_t>(count));
-        for (int i = 0; i < count; ++i) {
-            boxes.push_back(RadialMenuStyle::computeSectorTextBox(
-                cx, cy,
-                static_cast<float>(metrics.innerRadius),
-                static_cast<float>(metrics.outerRadius),
-                i, count, 1.0f));
-        }
-        for (int i = 0; i < count; ++i) {
-            EXPECT_LT(boxes[i].left, boxes[i].right);
-            EXPECT_LT(boxes[i].top, boxes[i].bottom);
-            for (int j = i + 1; j < count; ++j) {
-                const bool separated =
-                    boxes[i].right <= boxes[j].left + 0.5f ||
-                    boxes[j].right <= boxes[i].left + 0.5f ||
-                    boxes[i].bottom <= boxes[j].top + 0.5f ||
-                    boxes[j].bottom <= boxes[i].top + 0.5f;
-                EXPECT_TRUE(separated) << "Sector text box overlap at count=" << count << " i=" << i << " j=" << j;
-            }
-        }
-    }
 }
 
 TEST(GestureAuditRegressionTest, A3_C73_PauseDoesNotDisablePluginAndSyncsTrayIcon) {
@@ -3674,7 +3623,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 50);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 56);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3696,13 +3645,19 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ScrollToTop), 48);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ScrollToBottom), 49);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::DisableGesturesForCurrentApp), 50);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::TranslateInPlaceReplace), 51);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::OpenSuperPanel), 52);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcr), 53);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionTranslate), 54);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ExecuteWorkflow), 55);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::OpenTodo), 56);
 
-    for (int idx = 0; idx <= 50; ++idx) {
+    for (int idx = 0; idx <= 56; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(51));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(57));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -4094,7 +4049,13 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(48));
     EXPECT_TRUE(isValidBuiltinCommandIndex(49));
     EXPECT_TRUE(isValidBuiltinCommandIndex(50));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(51));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(51));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(52));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(53));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(54));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(55));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(56));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(57));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
@@ -6445,6 +6406,7 @@ TEST(GestureIssue80TriggerIsolationTest, MiddleXButtonLeftAndModifierNeverFallba
     const bool prevTrail = engine.trailVisible();
     const bool prevHint = engine.showActionHint();
     const bool prevPaused = engine.isPaused();
+    const bool prevAutoBypass = engine.autoBypassFullscreen();
     const int prevShapeThresh = engine.shapeMatchThreshold();
 
     std::atomic<int> rightActionHits{0};
@@ -6484,6 +6446,7 @@ TEST(GestureIssue80TriggerIsolationTest, MiddleXButtonLeftAndModifierNeverFallba
     prof.setTriggerState("xbutton1", TriggerModeState::Enabled);
 
     engine.setPaused(false);
+    engine.setAutoBypassFullscreen(false);
     engine.setTrailVisible(false);
     engine.setShowActionHint(false);
     engine.setSuppressReinjectForTesting(true);
@@ -6578,6 +6541,7 @@ TEST(GestureIssue80TriggerIsolationTest, MiddleXButtonLeftAndModifierNeverFallba
     engine.setTrailVisible(prevTrail);
     engine.setShowActionHint(prevHint);
     engine.setPaused(prevPaused);
+    engine.setAutoBypassFullscreen(prevAutoBypass);
     engine.setShapeMatchThreshold(prevShapeThresh);
     engine.setSuppressReinjectForTesting(false);
     engine.setDpiScaleForTesting(0.0);

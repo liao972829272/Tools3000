@@ -14,25 +14,18 @@ if (-not (Test-Path -LiteralPath $VersionFile)) {
 }
 
 $Version = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
-if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
-    throw "VERSION 必须包含唯一稳定 SemVer 版本号（例如 1.2.3），当前值: $Version"
+if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$') {
+    throw "VERSION 必须包含合规 SemVer 版本号（例如 1.2.3 或 2.0.0-beta.1），当前值: $Version"
 }
 $Major = [int]$Matches[1]
 $Minor = [int]$Matches[2]
 $Patch = [int]$Matches[3]
+$NumericCore = "$Major.$Minor.$Patch"
+$IsPreRelease = -not [string]::IsNullOrEmpty($Matches[4])
 $ExpectedQuadComma = "$Major,$Minor,$Patch,0"
-$ExpectedQuadDot = "$Version.0"
+$ExpectedQuadDot = "$NumericCore.0"
 
-# 1. 校验前端 package.json
-$UiPackageJson = Join-Path $ProjectRoot "ui\package.json"
-if (Test-Path -LiteralPath $UiPackageJson) {
-    $Pkg = Get-Content -LiteralPath $UiPackageJson -Raw | ConvertFrom-Json
-    if ([string]$Pkg.version -ne $Version) {
-        throw "ui/package.json 版本号 ($($Pkg.version)) 与根目录 VERSION ($Version) 不一致"
-    }
-}
-
-# 2. 校验 Rust Picasa 看图器 Cargo.toml
+# 1. 校验 Rust Picasa 看图器 Cargo.toml
 $ViewerCargoToml = Join-Path $ProjectRoot "src\viewer\Cargo.toml"
 if (-not (Test-Path -LiteralPath $ViewerCargoToml)) {
     throw "缺少 Rust 看图器清单文件: $ViewerCargoToml"
@@ -84,8 +77,8 @@ if ($ManifestMatch.Groups[1].Value -ne $ExpectedQuadDot) {
 
 # 5. 校验 Tag 参数（如传入）
 if (-not [string]::IsNullOrWhiteSpace($Tag)) {
-    if ($Tag -notmatch '^v\d+\.\d+\.\d+$') {
-        throw "发布标签必须采用 vMAJOR.MINOR.PATCH 格式: $Tag"
+    if ($Tag -notmatch '^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$') {
+        throw "发布标签必须采用 vMAJOR.MINOR.PATCH 或 vMAJOR.MINOR.PATCH-(alpha|beta|rc).N 格式: $Tag"
     }
     if ($Tag.Substring(1) -ne $Version) {
         throw "发布标签 $Tag 与根目录 VERSION ($Version) 不一致"
@@ -103,7 +96,7 @@ if (Test-Path -LiteralPath $ViewerExePath) {
     $ViewerVerInfo = (Get-Item -LiteralPath $ViewerExePath).VersionInfo
     $ViewerProdVer = [string]$ViewerVerInfo.ProductVersion
     $ViewerSemVer = "$($ViewerVerInfo.ProductMajorPart).$($ViewerVerInfo.ProductMinorPart).$($ViewerVerInfo.ProductBuildPart)"
-    if ($ViewerProdVer -ne $Version -and $ViewerSemVer -ne $Version) {
+    if ($ViewerProdVer -ne $Version -and ($IsPreRelease -or $ViewerSemVer -ne $Version)) {
         throw "$ViewerExePath 的 ProductVersion ($ViewerProdVer / $ViewerSemVer) 与根目录 VERSION ($Version) 不一致"
     }
     Write-Output "[OK] Tools3000_Picasa_Viewer.exe ProductVersion verified: $ViewerProdVer"
@@ -127,7 +120,7 @@ if (Test-Path -LiteralPath $WindowKitExePath) {
     $WkVerInfo = (Get-Item -LiteralPath $WindowKitExePath).VersionInfo
     $WkProdVer = [string]$WkVerInfo.ProductVersion
     $WkSemVer = "$($WkVerInfo.ProductMajorPart).$($WkVerInfo.ProductMinorPart).$($WkVerInfo.ProductBuildPart)"
-    if ($WkProdVer -ne $Version -and $WkSemVer -ne $Version) {
+    if ($WkProdVer -ne $Version -and ($IsPreRelease -or $WkSemVer -ne $Version)) {
         throw "$WindowKitExePath 的 ProductVersion ($WkProdVer / $WkSemVer) 与根目录 VERSION ($Version) 不一致"
     }
     Write-Output "[OK] Tools3000_WindowKit.exe ProductVersion verified: $WkProdVer"
@@ -162,7 +155,7 @@ if (Test-Path -LiteralPath $ClipboardUiDllPath) {
     $ClipVerInfo = (Get-Item -LiteralPath $ClipboardUiDllPath).VersionInfo
     $ClipProdVer = [string]$ClipVerInfo.ProductVersion
     $ClipSemVer = "$($ClipVerInfo.ProductMajorPart).$($ClipVerInfo.ProductMinorPart).$($ClipVerInfo.ProductBuildPart)"
-    if ($ClipProdVer -ne $Version -and $ClipSemVer -ne $Version) {
+    if ($ClipProdVer -ne $Version -and ($IsPreRelease -or $ClipSemVer -ne $Version)) {
         throw "$ClipboardUiDllPath 的 ProductVersion ($ClipProdVer / $ClipSemVer) 与根目录 VERSION ($Version) 不一致"
     }
     Write-Output "[OK] Tools3000_ClipboardUi.dll ProductVersion verified: $ClipProdVer"
@@ -170,4 +163,4 @@ if (Test-Path -LiteralPath $ClipboardUiDllPath) {
     throw "已启用 -RequireBinary，但找不到待校验二进制: $ClipboardUiDllPath"
 }
 
-Write-Output "[OK] Tools3000 product version verified across VERSION, ui/package.json, and Rust native manifests: $Version"
+Write-Output "[OK] Tools3000 product version verified across VERSION and Rust native manifests: $Version"

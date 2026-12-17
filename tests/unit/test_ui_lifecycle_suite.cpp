@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// test_ui_lifecycle_suite.cpp — UI 窗口生命周期、WebView 与浮层领域单元测试编译单元
+// test_ui_lifecycle_suite.cpp — UI 窗口生命周期、原生宿主与浮层领域单元测试编译单元
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <gtest/gtest.h>
@@ -12,16 +12,17 @@
 #include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
-#include "ui/SearchWindow.h"
-#include "ui/WebViewOriginPolicy.h"
 #include "ui/QuickLookNavigation.h"
 #include "ui/QuickLookLayout.h"
 #include "ui/QuickLookPreviewHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
-#include "ui/WebViewSuspend.h"
+#include "ui/InPlaceTextReplacer.h"
+#include "ui/NativeSuperPanelHost.h"
+#include "ui/NativeUiHostClient.h"
+#include "ui/UiEnginePolicy.h"
+#include "ui/TodoReminderService.h"
+#include "core/commands/ActionPipelineEngine.h"
 #include "ui/KeyboardPipeline.h"
-#include "ui/WebViewWindowStyle.h"
-#include "ui/TrayWindow.h"
 #include "ui/IClipboardPopupHost.h"
 #include "ui/ClipboardPopupPolicy.h"
 #include "ui/ClipboardUiFfi.h"

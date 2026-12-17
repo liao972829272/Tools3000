@@ -11946,6 +11946,83 @@ TEST(ScrollCaptureEditorTest, NonDestructiveHeadTailCropMinimapMappingAndMarkupC
     EXPECT_GT(restoredOut.at<cv::Vec4b>(920, 240)[0], 200);
 }
 
+TEST(ScrollFilmstripDockTest, SmartPlacementInPlaceCropDragAndZeroContextSwitchDelivery) {
+    using namespace tools3000::capture;
+
+    // 1. 选区外右 -> 外左 -> 全屏右内缘安全停靠，且绝不与悬浮控制栏重叠
+    const RECT work{0, 0, 1920, 1040};
+    const RECT ctrlBar{900, 960, 1620, 1014};
+    const RECT midCap{300, 120, 1200, 900};
+    const SIZE sz = computeScrollDockTargetSize(900, 3200, work, 1.0f);
+    EXPECT_GE(sz.cx, 208);
+    EXPECT_LE(sz.cy, 770);
+
+    const auto rightPlace = computeScrollDockPlacement(midCap, work, ctrlBar, sz.cx, sz.cy, 1.0f);
+    EXPECT_FALSE(rightPlace.dockedInsideCapture);
+    EXPECT_GE(rightPlace.dockRect.left, midCap.right);
+    EXPECT_FALSE(scrollDockRectsOverlap(rightPlace.dockRect, ctrlBar, 2));
+
+    const RECT rightEdgeCap{950, 100, 1890, 900};
+    const auto leftPlace = computeScrollDockPlacement(rightEdgeCap, work, ctrlBar, sz.cx, sz.cy, 1.0f);
+    EXPECT_FALSE(leftPlace.dockedInsideCapture);
+    EXPECT_LE(leftPlace.dockRect.right, rightEdgeCap.left);
+
+    const RECT fullCap{0, 0, 1920, 1040};
+    const auto fullPlace = computeScrollDockPlacement(fullCap, work, ctrlBar, sz.cx, sz.cy, 1.0f);
+    EXPECT_TRUE(fullPlace.dockedInsideCapture);
+    EXPECT_LE(fullPlace.dockRect.right, work.right);
+    EXPECT_FALSE(scrollDockRectsOverlap(fullPlace.dockRect, ctrlBar, 2));
+
+    // 2. 顶/底裁切柄拖拽映射与最小保留高度防交叉护栏 + 4 枚直达按钮命中
+    const auto layout = computeScrollDockLayout(
+        static_cast<float>(sz.cx), static_cast<float>(sz.cy),
+        900, 2000, 200, 1800, 0.0f, true, 1.0f);
+    EXPECT_TRUE(layout.showResetBtn);
+    EXPECT_EQ(hitTestScrollDock(layout,
+        (layout.resetBtnRect.left + layout.resetBtnRect.right) * 0.5f,
+        (layout.resetBtnRect.top + layout.resetBtnRect.bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::ResetCrop);
+    EXPECT_EQ(hitTestScrollDock(layout,
+        (layout.actionRects[0].left + layout.actionRects[0].right) * 0.5f,
+        (layout.actionRects[0].top + layout.actionRects[0].bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::ActionCopy);
+    EXPECT_EQ(hitTestScrollDock(layout,
+        (layout.actionRects[3].left + layout.actionRects[3].right) * 0.5f,
+        (layout.actionRects[3].top + layout.actionRects[3].bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::ActionAnnotate);
+    EXPECT_EQ(hitTestScrollDock(layout,
+        (layout.topHandleRect.left + layout.topHandleRect.right) * 0.5f,
+        layout.topCropLineY, true, 1.0f),
+        ScrollDockHitTarget::CropTopHandle);
+
+    // 将顶柄拉到超过底柄下方时必须自动夹取保留 >= 24px 绝不反转
+    const auto dragged = applyDockCropDrag(1, layout.imageContentRect.bottom + 50.0f, layout, 900, 2000, 200, 1800);
+    EXPECT_GE(dragged.croppedHeight(), ScrollCaptureEditorOverlay::kMinCropDimensionPx);
+    EXPECT_LE(dragged.topRow, dragged.bottomRow - ScrollCaptureEditorOverlay::kMinCropDimensionPx);
+
+    // 3. 实机侧边胶片舱窗口无穿透、不抢焦点且启用硬件捕获排除（全屏 0 自污染）
+    auto& overlay = ScrollCaptureOverlay::instance();
+    overlay.show(RECT{100, 100, 600, 500});
+    HWND dockHwnd = overlay.dockWindowHandleForTest();
+    ASSERT_NE(dockHwnd, nullptr);
+    const LONG_PTR exStyle = GetWindowLongPtrW(dockHwnd, GWL_EXSTYLE);
+    EXPECT_EQ(exStyle & WS_EX_TRANSPARENT, 0);
+    EXPECT_NE(exStyle & WS_EX_NOACTIVATE, 0);
+    EXPECT_NE(exStyle & WS_EX_TOPMOST, 0);
+    wchar_t dockCls[64]{};
+    ASSERT_GT(GetClassNameW(dockHwnd, dockCls, static_cast<int>(std::size(dockCls))), 0);
+    EXPECT_STREQ(dockCls, L"Tools3000_ScrollCaptureDock");
+    overlay.hide();
+
+    // 4. ScrollCaptureEditorOverlay 初始裁切提示一次性消费契约
+    ScrollCaptureEditorOverlay::instance().setPendingInitialCropRange({120, 880, 0, 640});
+    ScrollCropRange consumed{};
+    EXPECT_TRUE(ScrollCaptureEditorOverlay::instance().consumePendingInitialCropRange(consumed));
+    EXPECT_EQ(consumed.topRow, 120);
+    EXPECT_EQ(consumed.bottomRow, 880);
+    EXPECT_FALSE(ScrollCaptureEditorOverlay::instance().consumePendingInitialCropRange(consumed));
+}
+
 TEST(LongImageSsotStudioTest, FullStandardToolbarTextMultiSequenceNumbersAndSmartisanTrim) {
     using namespace tools3000::capture;
 
@@ -19066,41 +19143,47 @@ TEST(OcrWorkerMemoryGovernanceTest, AdaptiveIdleTimeoutAndSoftTrimSchedule) {
     using namespace tools3000::worker;
     constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
 
-    // 1. 验证默认超时与软修剪常量已收紧至 180s / 45s / 低内存或 RDP 60s
-    EXPECT_EQ(Constants::kDefaultOcrWorkerIdleSeconds, 180);
-    EXPECT_EQ(Constants::kDefaultOcrWorkerSoftTrimSeconds, 45);
-    EXPECT_EQ(Constants::kLowRamOrRdpOcrWorkerIdleSeconds, 60);
-    EXPECT_EQ(Constants::kMaxDirectMlDetBuckets, 1u);
-    EXPECT_EQ(Constants::kMaxDirectMlRecBuckets, 2u);
+    // 1. 验证分级保活与 DirectML 桶上限常量（#250 优化：减少高频冷启与着色器重编抖动）
+    EXPECT_EQ(Constants::kDefaultOcrWorkerIdleSeconds, 600);
+    EXPECT_EQ(Constants::kHighRamOcrWorkerIdleSeconds, 900);
+    EXPECT_EQ(Constants::kDefaultOcrWorkerSoftTrimSeconds, 180);
+    EXPECT_EQ(Constants::kLowRamOcrWorkerSoftTrimSeconds, 45);
+    EXPECT_EQ(Constants::kLowRamOrRdpOcrWorkerIdleSeconds, 120);
+    EXPECT_EQ(Constants::kMaxDirectMlDetBuckets, 2u);
+    EXPECT_EQ(Constants::kMaxDirectMlRecBuckets, 4u);
 
     // 2. 验证物理内存与 RDP 自适应策略，以及显式测试覆盖最高优先级
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(8ULL * kGiB, false, 0), 60);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(16ULL * kGiB - 256ULL * 1024ULL * 1024ULL, false, 0), 60);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(16ULL * kGiB, false, 0), 60);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(32ULL * kGiB, true, 0), 60);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(64ULL * kGiB, true, 0), 60);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(24ULL * kGiB, false, 0), 180);
-    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(32ULL * kGiB, false, 0), 180);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(8ULL * kGiB, false, 0), 120);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(10ULL * kGiB, false, 0), 120);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(16ULL * kGiB, false, 0), 600);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(32ULL * kGiB, true, 0), 120);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(64ULL * kGiB, true, 0), 120);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(24ULL * kGiB, false, 0), 600);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(32ULL * kGiB, false, 0), 900);
     EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(8ULL * kGiB, true, 12), 12);
     EXPECT_EQ(resolveAdaptiveOcrWorkerIdleSeconds(32ULL * kGiB, false, 300), 300);
 
-    // 3. 验证两阶段保活与软修剪跳过规则（总退场时间绝不突破 idleSeconds）
-    const auto desktopSched = computeOcrWorkerIdleSchedule(180, 45);
-    EXPECT_TRUE(desktopSched.enableSoftTrim);
-    EXPECT_EQ(desktopSched.stage1Seconds, 45);
-    EXPECT_EQ(desktopSched.stage2Seconds, 135);
-    EXPECT_EQ(desktopSched.stage1Seconds + desktopSched.stage2Seconds, 180);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerSoftTrimSeconds(8ULL * kGiB, false), 45);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerSoftTrimSeconds(16ULL * kGiB, true), 45);
+    EXPECT_EQ(resolveAdaptiveOcrWorkerSoftTrimSeconds(16ULL * kGiB, false), 180);
 
-    const auto lowRamSched = computeOcrWorkerIdleSchedule(60, 45);
+    // 3. 验证两阶段保活与软修剪跳过规则（总退场时间绝不突破 idleSeconds）
+    const auto desktopSched = computeOcrWorkerIdleSchedule(600, 180);
+    EXPECT_TRUE(desktopSched.enableSoftTrim);
+    EXPECT_EQ(desktopSched.stage1Seconds, 180);
+    EXPECT_EQ(desktopSched.stage2Seconds, 420);
+    EXPECT_EQ(desktopSched.stage1Seconds + desktopSched.stage2Seconds, 600);
+
+    const auto lowRamSched = computeOcrWorkerIdleSchedule(120, 45);
     EXPECT_TRUE(lowRamSched.enableSoftTrim);
     EXPECT_EQ(lowRamSched.stage1Seconds, 45);
-    EXPECT_EQ(lowRamSched.stage2Seconds, 15);
-    EXPECT_EQ(lowRamSched.stage1Seconds + lowRamSched.stage2Seconds, 60);
+    EXPECT_EQ(lowRamSched.stage2Seconds, 75);
+    EXPECT_EQ(lowRamSched.stage1Seconds + lowRamSched.stage2Seconds, 120);
 
-    const auto skipWhenSoftGe60 = computeOcrWorkerIdleSchedule(60, 60);
-    EXPECT_FALSE(skipWhenSoftGe60.enableSoftTrim);
-    EXPECT_EQ(skipWhenSoftGe60.stage1Seconds, 60);
-    EXPECT_EQ(skipWhenSoftGe60.stage2Seconds, 0);
+    const auto skipWhenSoftGeIdle = computeOcrWorkerIdleSchedule(120, 120);
+    EXPECT_FALSE(skipWhenSoftGeIdle.enableSoftTrim);
+    EXPECT_EQ(skipWhenSoftGeIdle.stage1Seconds, 120);
+    EXPECT_EQ(skipWhenSoftGeIdle.stage2Seconds, 0);
 
     const auto shortTestSched = computeOcrWorkerIdleSchedule(10, 45);
     EXPECT_FALSE(shortTestSched.enableSoftTrim);
@@ -19115,11 +19198,23 @@ TEST(OcrWorkerMemoryGovernanceTest, DirectMlRecBucketLruEvictionPolicyAndCap) {
     std::array<uint64_t, 4> lastUsed{0, 0, 0, 0};
     uint64_t clock = 0;
 
+    // 默认上限为 4 个全保留（不淘汰）
+    for (size_t s = 0; s < 4; ++s) {
+        EXPECT_EQ(selectDirectMlLruEvictionSlot(active, lastUsed, s, Constants::kMaxDirectMlRecBuckets), 4u);
+        active[s] = true;
+        lastUsed[s] = ++clock;
+    }
+
+    // 验证受限显存/自定义 2 桶上限时的精准 LRU 淘汰逻辑
+    active = {false, false, false, false};
+    lastUsed = {0, 0, 0, 0};
+    clock = 0;
+
     auto touchBucket = [&](size_t slot) -> size_t {
         size_t evicted = 4;
         if (!active[slot]) {
             const size_t victim = selectDirectMlLruEvictionSlot(
-                active, lastUsed, slot, Constants::kMaxDirectMlRecBuckets);
+                active, lastUsed, slot, 2u);
             if (victim < 4) {
                 active[victim] = false;
                 lastUsed[victim] = 0;
@@ -21437,9 +21532,9 @@ TEST(SystemResourceProfileMatrixTest, CrossOsMemoryDiskAndGpuAdaptiveBudgets) {
     EXPECT_EQ(b3.pinHotPixelBudgetBytes, 224ULL * kMiB);
     EXPECT_TRUE(b3.inpaintPlan.useDirectMlGpu);
     EXPECT_EQ(b3.inpaintPlan.maxInferSide, 384);
-    EXPECT_EQ(b3.ocrWorkerIdleSeconds, 180);
+    EXPECT_EQ(b3.ocrWorkerIdleSeconds, 600);
 
-    // 4. Win11 + 32GB + SSD + 独立显卡 (8GB VRAM)：满血 512px DirectML GPU + 384MB 贴图池 + 240s OCR 保活
+    // 4. Win11 + 32GB + SSD + 独立显卡 (8GB VRAM)：满血 512px DirectML GPU + 384MB 贴图池 + 900s OCR 保活
     HostHardwareSnapshot win11HighDgpu{};
     win11HighDgpu.totalPhysMemoryBytes = 32ULL * kGiB;
     win11HighDgpu.osBuildNumber = 26300;
@@ -21452,7 +21547,7 @@ TEST(SystemResourceProfileMatrixTest, CrossOsMemoryDiskAndGpuAdaptiveBudgets) {
     EXPECT_EQ(b4.captureHistoryMaxMemoryBytes, 48ULL * kMiB);
     EXPECT_TRUE(b4.inpaintPlan.useDirectMlGpu);
     EXPECT_EQ(b4.inpaintPlan.maxInferSide, 512);
-    EXPECT_EQ(b4.ocrWorkerIdleSeconds, 240);
+    EXPECT_EQ(b4.ocrWorkerIdleSeconds, 900);
     EXPECT_EQ(resolveRecordingAvioBufferBytes(true, b4.memoryTier), 1024 * 1024);
 
     // 5. 无 GPU 虚拟机 / RDP 会话：无论内存多大都绕过 DirectML-over-WARP 走 CPU 256px
@@ -22963,7 +23058,7 @@ TEST(CaptureToolbarLayoutTest, Issue69MixedDpiDualMonitorNeverDropsIntoLShapedHo
     }
 }
 
-TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifecycleAndSearchWindowCapture) {
+TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifecycleAndAppWindowCapture) {
     using namespace tools3000::capture;
 
     // 1. #70: 验证 GIF 底部进度条绘制像素断言（progress=0.5 仅左半段亮起，progress=1.0 铺满底边）
@@ -23014,7 +23109,7 @@ TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifec
         EXPECT_FALSE(player.hasAudio());
     }
 
-    // 4. #74 评论2: 验证独立窗口录屏放行 Tools3000_SearchWindow，同时拦截内部瞬态捕获浮层
+    // 4. #74 评论2: 验证独立窗口录屏放行 Tools3000_StudioPreviewWindow 等原生应用窗，同时拦截内部瞬态捕获浮层
     {
         auto registerTestClass = [](const wchar_t* clsName) {
             WNDCLASSEXW wc{};
@@ -23024,11 +23119,11 @@ TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifec
             wc.lpszClassName = clsName;
             RegisterClassExW(&wc);
         };
-        registerTestClass(L"Tools3000_SearchWindow");
+        registerTestClass(L"Tools3000_StudioPreviewWindow");
         registerTestClass(L"Tools3000_CaptureOverlay");
 
-        HWND searchMock = CreateWindowExW(
-            WS_EX_APPWINDOW, L"Tools3000_SearchWindow", L"Tools3000 Search",
+        HWND appMock = CreateWindowExW(
+            WS_EX_APPWINDOW, L"Tools3000_StudioPreviewWindow", L"Tools3000 Preview",
             WS_OVERLAPPEDWINDOW | WS_VISIBLE, 120, 120, 680, 480,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         HWND overlayMock = CreateWindowExW(
@@ -23036,9 +23131,9 @@ TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifec
             WS_POPUP | WS_VISIBLE, 120, 120, 680, 480,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
 
-        if (searchMock) {
-            EXPECT_TRUE(isCapturableTopLevelWindow(searchMock));
-            DestroyWindow(searchMock);
+        if (appMock) {
+            EXPECT_TRUE(isCapturableTopLevelWindow(appMock));
+            DestroyWindow(appMock);
         }
         if (overlayMock) {
             EXPECT_FALSE(isCapturableTopLevelWindow(overlayMock));

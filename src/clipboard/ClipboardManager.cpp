@@ -12,6 +12,8 @@ extern "C" char* t3k_clip_query_json_v2(
     uint32_t limit,
     uint32_t offset,
     int32_t exclude_pinned);
+extern "C" int32_t t3k_clip_touch_item(void* handle, uint64_t id, uint64_t now_ms);
+extern "C" void t3k_clip_set_dedup_enabled(int32_t enabled);
 
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
@@ -488,7 +490,7 @@ bool probePngDimensions(const std::vector<uint8_t>& pngBytes, uint32_t& outW, ui
     return outW > 0 && outH > 0;
 }
 
-/// 为高清大图生成轻量 JPEG 列表缩略图（长边 <= maxEdgePx，质量 0.80），避免 WebView2 列表解码多张 4K PNG 导致内存飙升
+/// 为高清大图生成轻量 JPEG 列表缩略图（长边 <= maxEdgePx，质量 0.80），避免列表解码多张 4K PNG 导致内存飙升
 bool encodePngToThumbnailJpeg(
     const std::vector<uint8_t>& pngBytes,
     uint32_t maxEdgePx,
@@ -1050,10 +1052,12 @@ bool ClipboardManager::loadStoreOnCurrentThread(bool useBackgroundIo) {
         (void)tools3000::core::WinUtils::prefetchFileToOsCache(dataDir / L"app_meta.json", 4ULL * 1024ULL * 1024ULL);
 
         const std::string dataDirUtf8 = tools3000::core::WinUtils::wstringToUtf8(dataDir.wstring());
+        t3k_clip_set_dedup_enabled(getSettings().dedupEnabled ? 1 : 0);
         ok = (t3k_clip_init(dataDirUtf8.c_str()) != 0);
         if (!ok) {
             LOG_ERROR("ClipboardManager: Rust persistent store init failed for {}", dataDirUtf8);
         } else {
+            t3k_clip_set_dedup_enabled(getSettings().dedupEnabled ? 1 : 0);
             std::lock_guard<std::mutex> lock(m_appMetaMutex);
             loadAppMetadataCacheLocked();
         }
@@ -1112,13 +1116,18 @@ bool ClipboardManager::initialize(
         ? cfg.get<bool>("/plugins/clipboard/enabled", true)
         : cfg.get<bool>("/clipboard/enabled", true);
     loaded.hotkey = cfg.get<std::string>("/hotkeys/Toggle Clipboard", "Alt+V");
-    loaded.maxItems = std::clamp(cfg.get<int>("/clipboard/maxItems", 500), 20, 5000);
+    loaded.maxItems = std::clamp(
+        cfg.get<int>("/clipboard/maxItems", kDefaultClipboardMaxItems),
+        kMinClipboardMaxItems,
+        kMaxClipboardMaxItems);
     loaded.maxDays = std::clamp(cfg.get<int>("/clipboard/maxDays", 30), 0, 3650);
     loaded.maxImageMb = std::clamp(cfg.get<int>("/clipboard/maxImageMb", 16), 1, 64);
     loaded.autoPaste = cfg.get<bool>("/clipboard/autoPaste", true);
     loaded.plainTextByDefault = cfg.get<bool>("/clipboard/plainTextByDefault", false);
     loaded.captureImages = cfg.get<bool>("/clipboard/captureImages", true);
     loaded.captureFiles = cfg.get<bool>("/clipboard/captureFiles", true);
+    loaded.dedupEnabled = cfg.get<bool>("/clipboard/dedupEnabled", true);
+    loaded.promoteOnPaste = cfg.get<bool>("/clipboard/promoteOnPaste", false);
     loaded.hidePinnedInOtherCategories = cfg.get<bool>("/clipboard/hidePinnedInOtherCategories", false);
     loaded.hideOnBlur = cfg.get<bool>("/clipboard/hideOnBlur", true);
     loaded.hideOnPaste = cfg.get<bool>("/clipboard/hideOnPaste", true);
@@ -1159,6 +1168,7 @@ bool ClipboardManager::initialize(
         m_blobsDir = m_dataDir / L"blobs";
     }
     m_pasteQueueHijackCtrlVFast.store(loaded.pasteQueueHijackCtrlV, std::memory_order_release);
+    t3k_clip_set_dedup_enabled(loaded.dedupEnabled ? 1 : 0);
     m_pasteQueue.setStateObserver([this](const PasteQueueSnapshot& snap) {
         handlePasteQueueSnapshotChanged(snap);
     });
@@ -1353,7 +1363,7 @@ std::string ClipboardManager::normalizeListDensity(std::string_view raw) {
 
 bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
     ClipboardSettings clamped = next;
-    clamped.maxItems = std::clamp(clamped.maxItems, 20, 5000);
+    clamped.maxItems = std::clamp(clamped.maxItems, kMinClipboardMaxItems, kMaxClipboardMaxItems);
     clamped.maxDays = std::clamp(clamped.maxDays, 0, 3650);
     clamped.maxImageMb = std::clamp(clamped.maxImageMb, 1, 64);
     clamped.listDensity = normalizeListDensity(clamped.listDensity);
@@ -1386,6 +1396,8 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"plainTextByDefault", clamped.plainTextByDefault},
             {"captureImages", clamped.captureImages},
             {"captureFiles", clamped.captureFiles},
+            {"dedupEnabled", clamped.dedupEnabled},
+            {"promoteOnPaste", clamped.promoteOnPaste},
             {"hidePinnedInOtherCategories", clamped.hidePinnedInOtherCategories},
             {"hideOnBlur", clamped.hideOnBlur},
             {"hideOnPaste", clamped.hideOnPaste},
@@ -1419,6 +1431,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
         ensureListenerRegistered(en);
     });
 
+    t3k_clip_set_dedup_enabled(clamped.dedupEnabled ? 1 : 0);
     if (m_initialized.load(std::memory_order_acquire) && m_storeReady.load(std::memory_order_acquire) &&
         m_storeInitOk.load(std::memory_order_acquire)) {
         (void)t3k_clip_prune(static_cast<uint32_t>(clamped.maxItems), static_cast<uint32_t>(clamped.maxDays));
@@ -1428,6 +1441,8 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
         {
             {"autoPaste", clamped.autoPaste},
             {"plainTextByDefault", clamped.plainTextByDefault},
+            {"dedupEnabled", clamped.dedupEnabled},
+            {"promoteOnPaste", clamped.promoteOnPaste},
             {"hidePinnedInOtherCategories", clamped.hidePinnedInOtherCategories},
             {"hideOnBlur", clamped.hideOnBlur},
             {"hideOnPaste", clamped.hideOnPaste},
@@ -2349,7 +2364,6 @@ bool ClipboardManager::isTransientInternalOverlayClass(std::wstring_view classNa
            className == L"Tools3000_Spotlight" ||
            className == L"Tools3000_SpotlightOverlay" ||
            className == L"Tools3000_RecordingIndicator" ||
-           className == L"Tools3000_TrayWindow" ||
            className == L"Tools3000_GestureOverlay" ||
            className == L"Tools3000_GestureTrail" ||
            className == L"Tools3000_Keycast" ||
@@ -2363,7 +2377,6 @@ bool ClipboardManager::isTransientInternalOverlayClass(std::wstring_view classNa
            className == L"Tools3000_PinContextMenuSub" ||
            className == L"Tools3000_RadialMenu" ||
            className == L"Tools3000_QuickLook" ||
-           className == L"Tools3000_QuickLookWindow" ||
            className == L"Tools3000_ScrollCapture" ||
            className == L"Tools3000_ClipboardWindow" ||
            className == L"Tools3000_PasteQueueOverlay" ||
@@ -3352,7 +3365,7 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
         constexpr DWORD kMaxForegroundWaitMs = 220;
         constexpr DWORD kPostFocusSettleMs = 25;
         constexpr DWORD kNoActivateSettleMs = 15;
-        constexpr DWORD kSameProcessWebViewSettleMs = 35;
+        constexpr DWORD kSameProcessSettleMs = 35;
 
         bool targetActive = alreadyActiveAtTarget;
         if (alreadyActiveAtTarget) {
@@ -3389,8 +3402,8 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
                 }
             }
 
-            // 3. 前台到位后留出稳定缓冲，让 WebView2 / 目标输入控件完成焦点与光标落位
-            Sleep(sameProcess ? kSameProcessWebViewSettleMs : kPostFocusSettleMs);
+            // 3. 前台到位后留出稳定缓冲，让目标输入控件完成焦点与光标落位
+            Sleep(sameProcess ? kSameProcessSettleMs : kPostFocusSettleMs);
         }
 
         // 安全守卫：若等待期间用户已瞬间重新呼出剪贴板，或前台依然停留在剪贴板窗自身，
@@ -3417,6 +3430,7 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
             in.ki.wVk = vk;
             in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
             in.ki.dwFlags = flags;
+            in.ki.dwExtraInfo = kInternalKeyboardInjectedTag;
             inputs.push_back(in);
         };
 
@@ -3501,6 +3515,14 @@ bool ClipboardManager::activateItem(uint64_t id, bool plainTextOnly, bool autoPa
             }
             ok = writeTextToSystemClipboard(
                 tools3000::core::WinUtils::utf8ToWstring(text), htmlBytes, rtfBytes);
+        }
+    }
+
+    if (ok && getSettings().promoteOnPaste &&
+        m_storeReady.load(std::memory_order_acquire) &&
+        m_storeInitOk.load(std::memory_order_acquire)) {
+        if (t3k_clip_touch_item(nullptr, id, 0) != 0) {
+            notifyChanged({{"id", id}, {"touched", true}});
         }
     }
 
