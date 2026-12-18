@@ -16,6 +16,7 @@ param (
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",              # Windows 目标架构；ARM64 使用交叉编译工具链
     [string]$VcpkgRoot = "",
+    [switch]$PrepareDependenciesOnly = $false,
     [switch]$Quick = $false,             # 极速增量开发模式
     [switch]$CleanBuild = $false,        # 强制全量冷建 (清理 build/、清空第三方 DLL 签名缓存)
     [switch]$SkipUI = $false,            # 保留兼容参数（原生 GPUI 宿主随 Rust 轨道自动编译）
@@ -330,6 +331,13 @@ if (-not (Test-Path $BinaryCacheDir)) {
 }
 $env:VCPKG_DEFAULT_BINARY_CACHE = $BinaryCacheDir
 Write-Log "[INFO] 已激活 Vcpkg 二进制归档加速缓存: $BinaryCacheDir" "SUCCESS"
+if ($PrepareDependenciesOnly) {
+    & $VcpkgExe install --triplet=$VcpkgTargetTriplet --x-manifest-root="$ScriptDir" --x-install-root="$ScriptDir\vcpkg_installed" --x-wait-for-lock
+    if ($LASTEXITCODE) { throw "vcpkg install failed ($LASTEXITCODE)" }
+    if ($env:GITHUB_ENV) { "VCPKG_ROOT=$VcpkgRoot" >> $env:GITHUB_ENV }
+    return
+}
+
 
 $VcpkgToolchain = Join-Path $VcpkgRoot "scripts\buildsystems\vcpkg.cmake"
 if (-not (Test-Path -LiteralPath $VcpkgToolchain)) {

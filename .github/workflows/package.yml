@@ -73,11 +73,17 @@ jobs:
         with:
           arch: ${{ inputs.arch == 'arm64' && 'x64_arm64' || 'x64' }}
 
+      - name: 识别编译器补丁版本
+        run: |
+          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersionRaw.ToString()
+          "VCPKG_CACHE_KEY=vcpkg-archives-$env:RUNNER_OS-$env:TARGET_ARCH-$compiler-${{ hashFiles('vcpkg.json') }}" >> $env:GITHUB_ENV
+
       - name: 恢复 vcpkg 二进制缓存
-        uses: actions/cache@v5
+        id: native-cache
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/vcpkg-archives
-          key: vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-${{ hashFiles('vcpkg.json') }}
+          key: ${{ env.VCPKG_CACHE_KEY }}
           restore-keys: |
             vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-
 
@@ -107,6 +113,18 @@ jobs:
           path: |
             src/ui_gpui/Cargo.lock
             src/ui_gpui/gpui_host/src/tools/*.rs
+
+      - name: 安装或编译 vcpkg 依赖
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-archives'
+          pwsh -NoProfile -File ./deploy.ps1 -PrepareDependenciesOnly -Configuration Release -Arch $env:TARGET_ARCH -BinaryCacheDir $cache -SkipTests
+
+      - name: 立即保存 vcpkg 编译结果
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: ${{ env.VCPKG_CACHE_KEY }}
 
       - name: 编译桌面程序并生成安装包和便携包
         run: |
