@@ -801,6 +801,15 @@ bool ClipboardManager::isExcludedProcessName(std::string_view processExeName, st
     return false;
 }
 
+bool ClipboardManager::allowsLocalHistoryException(std::string_view ownerExe, const ClipboardSettings& settings) {
+    constexpr std::string_view protectedApps =
+        "KeePass.exe,KeePassXC.exe,1Password.exe,Bitwarden.exe,Enpass.exe,LastPass.exe,RoboForm.exe,Dashlane.exe";
+    return !ownerExe.empty() && !settings.localHistoryExceptionApps.empty() &&
+        !isExcludedProcessName(ownerExe, protectedApps) &&
+        !isExcludedProcessName(ownerExe, settings.excludedApps) &&
+        isExcludedProcessName(ownerExe, settings.localHistoryExceptionApps);
+}
+
 std::string ClipboardManager::fnv1a128Hex(const uint8_t* data, size_t len) {
     // 使用双 64 位独立盐值 FNV-1a 生成 128-bit 高抗碰撞指纹（无依赖、极速且跨 x64/ARM64 一致）
     uint64_t h1 = 0xcbf29ce484222325ULL;
@@ -1152,6 +1161,7 @@ bool ClipboardManager::initialize(
     loaded.fixedRelY = std::clamp(cfg.get<double>("/clipboard/fixedRelY", 0.38), 0.0, 1.0);
     loaded.fixedMonitorDevice = cfg.get<std::string>("/clipboard/fixedMonitorDevice", "");
     loaded.lockWindowBounds = cfg.get<bool>("/clipboard/lockWindowBounds", false);
+    loaded.localHistoryExceptionApps = cfg.get<std::string>("/clipboard/localHistoryExceptionApps", "");
     loaded.excludedApps = cfg.get<std::string>(
         "/clipboard/excludedApps", loaded.excludedApps);
     loaded.pasteQueuePasteHotkey = cfg.get<std::string>("/hotkeys/Paste Queue Next", "Alt+Q");
@@ -1417,6 +1427,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"fixedRelY", clamped.fixedRelY},
             {"fixedMonitorDevice", clamped.fixedMonitorDevice},
             {"lockWindowBounds", clamped.lockWindowBounds},
+            {"localHistoryExceptionApps", clamped.localHistoryExceptionApps},
             {"excludedApps", clamped.excludedApps},
             {"pasteQueueHijackCtrlV", clamped.pasteQueueHijackCtrlV},
             {"pasteQueueShowOverlay", clamped.pasteQueueShowOverlay},
@@ -1835,8 +1846,10 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
     const ClipboardSettings snap = getSettings();
 
     // 1. 来源进程隐私黑名单过滤（先查剪贴板拥有者，回退查当前前台窗口；同时记录真实 exe 路径供后台提取图标）
-    ProcessIdentity sourceProc = queryProcessInfoFromHwnd(GetClipboardOwner());
-    if (sourceProc.exeName.empty()) {
+    const HWND originalOwner = GetClipboardOwner();
+    ProcessIdentity sourceProc = queryProcessInfoFromHwnd(originalOwner);
+    const bool ownerKnown = !sourceProc.exeName.empty();
+    if (!ownerKnown) {
         sourceProc = queryProcessInfoFromHwnd(GetForegroundWindow());
     }
     if (isExcludedProcessName(sourceProc.exeName, snap.excludedApps)) {
@@ -1876,12 +1889,17 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
     }
     if (m_fmtCanIncludeHistory != 0 && IsClipboardFormatAvailable(m_fmtCanIncludeHistory)) {
         HANDLE hFlag = GetClipboardData(m_fmtCanIncludeHistory);
-        if (hFlag) {
-            const auto* pVal = static_cast<const DWORD*>(GlobalLock(hFlag));
-            const bool forbidden = (pVal != nullptr && *pVal == 0);
-            GlobalUnlock(hFlag);
-            if (forbidden) return;
-        }
+        if (!hFlag || GlobalSize(hFlag) < sizeof(DWORD)) return;
+        const auto* pVal = static_cast<const DWORD*>(GlobalLock(hFlag));
+        if (!pVal) return;
+        const DWORD flag = *pVal;
+        GlobalUnlock(hFlag);
+        if (flag != 0 && flag != 1) return;
+        // Never grant an exception based on the foreground fallback. Recheck
+        // ownership while the clipboard is open, without changing OS flags.
+        if (flag == 0 && (!ownerKnown || GetClipboardOwner() != originalOwner ||
+            GetClipboardSequenceNumber() != seq ||
+            !allowsLocalHistoryException(sourceProc.exeName, snap))) return;
     }
 
     // 3.5 快速遍历剪贴板格式注册顺序（零数据读取、绝不触发 Delayed Rendering），

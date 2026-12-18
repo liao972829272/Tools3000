@@ -7081,6 +7081,21 @@ TEST(ClipboardManagerTest, DefaultMaxItemsIs5000) {
     EXPECT_LE(defaults.maxItems, kMaxClipboardMaxItems);
 }
 
+TEST(ClipboardManagerTest, LocalHistoryRequiresExplicitOwnerAndRespectsExclusions) {
+    using tools3000::clipboard::ClipboardManager;
+    tools3000::clipboard::ClipboardSettings settings;
+    EXPECT_FALSE(ClipboardManager::allowsLocalHistoryException("chrome.exe", settings));
+    settings.localHistoryExceptionApps = " Chrome.EXE ; Code, KeePassXC.exe, *";
+    EXPECT_TRUE(ClipboardManager::allowsLocalHistoryException("chrome.exe", settings));
+    EXPECT_TRUE(ClipboardManager::allowsLocalHistoryException("Code.exe", settings));
+    EXPECT_FALSE(ClipboardManager::allowsLocalHistoryException("", settings));
+    EXPECT_FALSE(ClipboardManager::allowsLocalHistoryException("otherchrome.exe", settings));
+    EXPECT_FALSE(ClipboardManager::allowsLocalHistoryException("msedge.exe", settings));
+    settings.excludedApps = "chrome";
+    EXPECT_FALSE(ClipboardManager::allowsLocalHistoryException("chrome.exe", settings));
+    EXPECT_FALSE(ClipboardManager::allowsLocalHistoryException("KeePassXC.exe", settings));
+}
+
 TEST(ClipboardManagerTest, PrivacyBlocklistAndRustPersistenceAcrossRestart) {
     using tools3000::clipboard::ClipboardManager;
 

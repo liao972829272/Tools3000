@@ -3686,6 +3686,7 @@ void initializeSubsystems(HWND hwnd) {
                 {"fixedY", s.fixedY},
                 {"fixedMonitorDevice", s.fixedMonitorDevice},
                 {"lockWindowBounds", s.lockWindowBounds},
+                {"localHistoryExceptionApps", s.localHistoryExceptionApps},
                 {"excludedApps", s.excludedApps},
                 {"pasteQueuePasteHotkey", s.pasteQueuePasteHotkey},
                 {"pasteQueueRecordHotkey", s.pasteQueueRecordHotkey},
@@ -3769,6 +3770,9 @@ void initializeSubsystems(HWND hwnd) {
                 placementChanged = true;
             }
             if (params.contains("excludedApps") && params["excludedApps"].is_string()) s.excludedApps = params["excludedApps"].get<std::string>();
+            if (params.contains("localHistoryExceptionApps") && params["localHistoryExceptionApps"].is_string()) {
+                s.localHistoryExceptionApps = params["localHistoryExceptionApps"].get<std::string>();
+            }
             bool pasteQueueConfigChanged = false;
             if (params.contains("pasteQueueHijackCtrlV") && params["pasteQueueHijackCtrlV"].is_boolean()) {
                 s.pasteQueueHijackCtrlV = params["pasteQueueHijackCtrlV"].get<bool>();

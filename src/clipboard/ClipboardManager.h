@@ -80,6 +80,8 @@ struct ClipboardSettings {
     double fixedRelY = 0.38;
     std::string fixedMonitorDevice;
     bool lockWindowBounds = false;
+    // Only affects local history. Empty by default, owner process names only.
+    std::string localHistoryExceptionApps;
     std::string excludedApps =
         "KeePass.exe,KeePassXC.exe,1Password.exe,Bitwarden.exe,Enpass.exe,LastPass.exe,RoboForm.exe";
     /// 粘贴队列（Paste Queue）配置：默认通过独立热键触发，绝不侵入日常 Ctrl+C / Ctrl+V
@@ -221,6 +223,7 @@ public:
     // ── 纯静态隐私策略、来源应用名称归一化与窗口目标校验工具函数（支持离线单元测试） ──
     static std::string normalizeListDensity(std::string_view raw);
     static bool isExcludedProcessName(std::string_view processExeName, std::string_view excludedAppsCsv);
+    static bool allowsLocalHistoryException(std::string_view ownerExe, const ClipboardSettings& settings);
     static std::string normalizeProcessKey(std::string_view processExeName);
     static std::string normalizeFriendlyAppName(
         std::string_view fileDescription,
